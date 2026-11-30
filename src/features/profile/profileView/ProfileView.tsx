@@ -11,6 +11,7 @@ import { revalidateAppData } from '@/lib/actions'
 import { MEMBER_COLORS } from '@/lib/constants'
 import type { Profile } from '@/types'
 import HuddleMark from '@/features/common/HuddleMark'
+import { ProfileAutomations } from '@/features/autolog/entryPoints/EntryPoints'
 
 // Spoken names for the avatar swatches, in MEMBER_COLORS order.
 const COLOR_NAMES = ['Blue', 'Green', 'Orange', 'Purple', 'Teal', 'Amber']
@@ -86,6 +87,8 @@ export default function ProfileView({ profile: initialProfile }: { profile: Prof
             </div>
           </div>
         )}
+
+        <ProfileAutomations />
 
         <button
           onClick={handleSignOut}

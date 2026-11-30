@@ -22,6 +22,8 @@ export type DayExpense = {
   pending?: boolean
   // Added by a recurring payment
   recurring?: boolean
+  // Logged from an Apple Pay payment by the auto-log shortcut
+  applePay?: boolean
   profile: { display_name: string; avatar_color: string } | null
   category: { name: string; icon: string; color: string; bg_color: string } | null
 }

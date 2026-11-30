@@ -920,3 +920,545 @@ insert into public.categories (name, icon, color, bg_color, is_default) values
   ('Transport',       'Car',          '#1FA0A6', '#E0F3F4', true),
   ('Shopping',        'ShoppingBag',  '#8A5CF0', '#EFE9FD', true)
 on conflict ((lower(name))) where group_id is null do nothing;
+
+-- ============================================================
+-- Feature flags
+-- A flag is on for a user when their override says so, else when it is on for
+-- everyone. Only security definer functions write these tables: profiles is
+-- world-readable and self-updatable, so a flag there would let users switch
+-- themselves on. Admins are listed in app_admins, added by hand in the SQL
+-- editor:
+--   insert into public.app_admins (user_id) values ('<auth user id>');
+-- ============================================================
+
+create table if not exists public.feature_flags (
+  key text primary key,
+  description text,
+  enabled_for_all boolean not null default false,
+  updated_at timestamptz default now() not null
+);
+
+-- enabled = false keeps the flag off for that user even after it is on for everyone.
+create table if not exists public.user_feature_flags (
+  user_id uuid references public.profiles(id) on delete cascade not null,
+  flag_key text references public.feature_flags(key) on delete cascade not null,
+  enabled boolean not null,
+  updated_at timestamptz default now() not null,
+  primary key (user_id, flag_key)
+);
+
+create table if not exists public.app_admins (
+  user_id uuid references public.profiles(id) on delete cascade primary key,
+  created_at timestamptz default now() not null
+);
+
+alter table public.feature_flags enable row level security;
+alter table public.user_feature_flags enable row level security;
+alter table public.app_admins enable row level security;
+
+-- Reads only; no insert/update/delete policies, so clients can't write.
+drop policy if exists "feature_flags_select" on public.feature_flags;
+create policy "feature_flags_select" on public.feature_flags for select to authenticated using (true);
+drop policy if exists "user_feature_flags_select" on public.user_feature_flags;
+create policy "user_feature_flags_select" on public.user_feature_flags for select using (user_id = auth.uid());
+
+create or replace function public.has_feature(p_user uuid, p_key text)
+returns boolean
+language sql
+security definer
+set search_path = public
+stable
+as $$
+  select coalesce(
+    (select u.enabled from public.user_feature_flags u where u.user_id = p_user and u.flag_key = p_key),
+    (select f.enabled_for_all from public.feature_flags f where f.key = p_key),
+    false
+  )
+$$;
+
+revoke execute on function public.has_feature(uuid, text) from public, anon, authenticated;
+
+-- The flags on for the signed-in user.
+create or replace function public.my_features()
+returns text[]
+language sql
+security definer
+set search_path = public
+stable
+as $$
+  select coalesce(array_agg(f.key order by f.key), '{}')
+    from public.feature_flags f
+   where auth.uid() is not null and public.has_feature(auth.uid(), f.key)
+$$;
+
+revoke execute on function public.my_features() from public, anon;
+grant execute on function public.my_features() to authenticated;
+
+create or replace function public.is_app_admin()
+returns boolean
+language sql
+security definer
+set search_path = public
+stable
+as $$
+  select exists (select 1 from public.app_admins where user_id = auth.uid())
+$$;
+
+revoke execute on function public.is_app_admin() from public, anon;
+grant execute on function public.is_app_admin() to authenticated;
+
+create or replace function public.assert_app_admin()
+returns void
+language plpgsql
+security definer
+set search_path = public
+stable
+as $$
+begin
+  if not public.is_app_admin() then
+    raise exception 'Not allowed' using errcode = '42501';
+  end if;
+end;
+$$;
+
+revoke execute on function public.assert_app_admin() from public, anon, authenticated;
+
+create or replace function public.admin_list_flags()
+returns table (key text, description text, enabled_for_all boolean, user_count bigint)
+language plpgsql
+security definer
+set search_path = public
+stable
+as $$
+begin
+  perform public.assert_app_admin();
+  return query
+    select f.key, f.description, f.enabled_for_all,
+           (select count(*) from public.user_feature_flags u where u.flag_key = f.key)
+      from public.feature_flags f
+     order by f.key;
+end;
+$$;
+
+create or replace function public.admin_set_flag_global(p_key text, p_enabled boolean)
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  perform public.assert_app_admin();
+  update public.feature_flags set enabled_for_all = p_enabled, updated_at = now() where key = p_key;
+  if not found then
+    raise exception 'Unknown flag %', p_key;
+  end if;
+end;
+$$;
+
+-- Users with an override for a flag, with their email for telling people apart.
+create or replace function public.admin_list_flag_users(p_key text)
+returns table (user_id uuid, display_name text, email text, avatar_color text, enabled boolean)
+language plpgsql
+security definer
+set search_path = public
+stable
+as $$
+begin
+  perform public.assert_app_admin();
+  return query
+    select u.user_id, p.display_name, au.email::text, p.avatar_color, u.enabled
+      from public.user_feature_flags u
+      join public.profiles p on p.id = u.user_id
+      left join auth.users au on au.id = u.user_id
+     where u.flag_key = p_key
+     order by p.display_name;
+end;
+$$;
+
+create or replace function public.admin_find_users(p_query text)
+returns table (user_id uuid, display_name text, email text, avatar_color text)
+language plpgsql
+security definer
+set search_path = public
+stable
+as $$
+declare
+  v_pattern text := '%' || replace(replace(replace(trim(p_query), '\', '\\'), '%', '\%'), '_', '\_') || '%';
+begin
+  perform public.assert_app_admin();
+  if length(trim(coalesce(p_query, ''))) < 2 then
+    return;
+  end if;
+  return query
+    select p.id, p.display_name, au.email::text, p.avatar_color
+      from public.profiles p
+      left join auth.users au on au.id = p.id
+     where p.display_name ilike v_pattern or au.email ilike v_pattern
+     order by p.display_name
+     limit 20;
+end;
+$$;
+
+-- p_enabled null removes the override, so the user follows the global switch.
+create or replace function public.admin_set_user_flag(p_user uuid, p_key text, p_enabled boolean)
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  perform public.assert_app_admin();
+  if p_enabled is null then
+    delete from public.user_feature_flags where user_id = p_user and flag_key = p_key;
+  else
+    insert into public.user_feature_flags (user_id, flag_key, enabled)
+    values (p_user, p_key, p_enabled)
+    on conflict (user_id, flag_key) do update set enabled = excluded.enabled, updated_at = now();
+  end if;
+end;
+$$;
+
+revoke execute on function public.admin_list_flags() from public, anon;
+revoke execute on function public.admin_set_flag_global(text, boolean) from public, anon;
+revoke execute on function public.admin_list_flag_users(text) from public, anon;
+revoke execute on function public.admin_find_users(text) from public, anon;
+revoke execute on function public.admin_set_user_flag(uuid, text, boolean) from public, anon;
+grant execute on function public.admin_list_flags() to authenticated;
+grant execute on function public.admin_set_flag_global(text, boolean) to authenticated;
+grant execute on function public.admin_list_flag_users(text) to authenticated;
+grant execute on function public.admin_find_users(text) to authenticated;
+grant execute on function public.admin_set_user_flag(uuid, text, boolean) to authenticated;
+
+insert into public.feature_flags (key, description) values
+  ('apple_pay_autolog', 'Log Apple Pay payments from a Shortcuts automation')
+on conflict (key) do nothing;
+
+-- ============================================================
+-- Apple Pay auto-log (behind the apple_pay_autolog flag)
+-- A Shortcuts "Transaction" automation on the user's iPhone posts each Apple
+-- Pay payment to /api/autolog with the user's private key, which calls
+-- autolog_ingest(). A shop with a rule in the user's group is logged as an
+-- expense; anything else waits in autolog_inbox (To review), which budgets
+-- don't read. Keys are stored only as sha256 hashes.
+-- ============================================================
+
+create extension if not exists pgcrypto with schema extensions;
+
+-- 'apple_pay' rows came from autolog_ingest() or autolog_review().
+alter table public.expenses add column if not exists source text not null default 'manual';
+alter table public.expenses drop constraint if exists expenses_source_check;
+alter table public.expenses add constraint expenses_source_check check (source in ('manual', 'apple_pay'));
+-- Stops a payment the shortcut sends twice from being logged twice.
+alter table public.expenses add column if not exists dedupe_key text;
+create unique index if not exists expenses_dedupe_key_idx on public.expenses (dedupe_key) where dedupe_key is not null;
+
+-- One per user: where their payments go and how.
+create table if not exists public.autolog_connections (
+  user_id uuid references public.profiles(id) on delete cascade primary key,
+  group_id uuid references public.groups(id) on delete cascade not null,
+  key_hash bytea not null unique,
+  key_last4 text not null,
+  -- auto: shops with a rule are logged straight away; ask: everything waits for review.
+  mode text not null default 'auto' check (mode in ('auto', 'ask')),
+  paused boolean not null default false,
+  created_at timestamptz default now() not null,
+  last_received_at timestamptz,
+  last_test_at timestamptz
+);
+
+-- Shop → category, per group, learned from To review.
+create table if not exists public.merchant_rules (
+  group_id uuid references public.groups(id) on delete cascade not null,
+  merchant_key text not null,
+  merchant text not null,
+  category_id uuid references public.categories(id) on delete cascade not null,
+  created_by uuid references public.profiles(id) on delete set null,
+  updated_at timestamptz default now() not null,
+  primary key (group_id, merchant_key)
+);
+
+-- To review: payments not logged yet. Private to the person who paid.
+create table if not exists public.autolog_inbox (
+  id uuid primary key default gen_random_uuid(),
+  group_id uuid references public.groups(id) on delete cascade not null,
+  user_id uuid references public.profiles(id) on delete cascade not null,
+  merchant text not null,
+  amount numeric(12,2) not null check (amount > 0),
+  currency text not null default 'AED',
+  card text,
+  paid_at timestamptz not null,
+  dedupe_key text not null unique,
+  status text not null default 'pending' check (status in ('pending', 'logged', 'dismissed')),
+  category_id uuid references public.categories(id) on delete set null,
+  expense_id uuid references public.expenses(id) on delete set null,
+  created_at timestamptz default now() not null
+);
+
+create index if not exists autolog_inbox_pending_idx on public.autolog_inbox (user_id, paid_at desc) where status = 'pending';
+
+alter table public.autolog_connections enable row level security;
+alter table public.merchant_rules enable row level security;
+alter table public.autolog_inbox enable row level security;
+
+-- Reads only (plus deleting a rule); every write goes through the functions below.
+drop policy if exists "autolog_connections_select" on public.autolog_connections;
+create policy "autolog_connections_select" on public.autolog_connections for select using (user_id = auth.uid());
+drop policy if exists "merchant_rules_select" on public.merchant_rules;
+create policy "merchant_rules_select" on public.merchant_rules for select using (group_id in (select public.user_group_ids()));
+drop policy if exists "merchant_rules_delete" on public.merchant_rules;
+create policy "merchant_rules_delete" on public.merchant_rules for delete using (group_id in (select public.user_group_ids()));
+drop policy if exists "autolog_inbox_select" on public.autolog_inbox;
+create policy "autolog_inbox_select" on public.autolog_inbox for select using (user_id = auth.uid());
+
+-- Shop names compare case- and space-insensitively.
+create or replace function public.autolog_merchant_key(p_merchant text)
+returns text
+language sql
+immutable
+set search_path = public
+as $$
+  select lower(regexp_replace(trim(coalesce(p_merchant, '')), '\s+', ' ', 'g'))
+$$;
+
+-- Makes (or replaces) the signed-in user's key and returns it. The only time
+-- the key is readable: it isn't stored, only its hash.
+create or replace function public.autolog_create_key(p_group_id uuid)
+returns text
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_key text := 'hk_' || encode(extensions.gen_random_bytes(16), 'hex');
+begin
+  if auth.uid() is null or not public.has_feature(auth.uid(), 'apple_pay_autolog') then
+    raise exception 'Not available' using errcode = '42501';
+  end if;
+  if not exists (select 1 from public.group_members where group_id = p_group_id and user_id = auth.uid()) then
+    raise exception 'Not a member of that group' using errcode = '42501';
+  end if;
+
+  insert into public.autolog_connections (user_id, group_id, key_hash, key_last4)
+  values (auth.uid(), p_group_id, extensions.digest(v_key, 'sha256'), right(v_key, 4))
+  on conflict (user_id) do update
+    set group_id = excluded.group_id,
+        key_hash = excluded.key_hash,
+        key_last4 = excluded.key_last4,
+        paused = false,
+        created_at = now();
+
+  return v_key;
+end;
+$$;
+
+-- Null arguments leave that setting as it is.
+create or replace function public.autolog_update_settings(p_mode text default null, p_paused boolean default null, p_group_id uuid default null)
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  if p_group_id is not null and not exists (
+    select 1 from public.group_members where group_id = p_group_id and user_id = auth.uid()
+  ) then
+    raise exception 'Not a member of that group' using errcode = '42501';
+  end if;
+  update public.autolog_connections
+     set mode = coalesce(p_mode, mode),
+         paused = coalesce(p_paused, paused),
+         group_id = coalesce(p_group_id, group_id)
+   where user_id = auth.uid();
+end;
+$$;
+
+-- Forgets the key; payments still in To review stay there.
+create or replace function public.autolog_disconnect()
+returns void
+language sql
+security definer
+set search_path = public
+as $$
+  delete from public.autolog_connections where user_id = auth.uid()
+$$;
+
+-- Called by /api/autolog with the key from the shortcut. Returns 'logged',
+-- 'review', 'test' (amount 0: the setup test) or 'duplicate'. Errors:
+-- 28000 unknown key, 42501 flag off / paused / left the group, 22023 bad amount.
+create or replace function public.autolog_ingest(
+  p_key text,
+  p_amount numeric,
+  p_currency text default 'AED',
+  p_merchant text default null,
+  p_card text default null,
+  p_paid_at timestamptz default null
+)
+returns text
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  c public.autolog_connections%rowtype;
+  v_paid timestamptz := coalesce(p_paid_at, now());
+  v_amount numeric(12,2) := round(p_amount, 2);
+  v_currency text := upper(left(coalesce(nullif(trim(p_currency), ''), 'AED'), 3));
+  v_merchant text := left(coalesce(nullif(regexp_replace(trim(coalesce(p_merchant, '')), '\s+', ' ', 'g'), ''), 'Apple Pay'), 120);
+  v_merchant_key text;
+  v_dedupe text;
+  v_category uuid;
+  v_rows integer;
+begin
+  if p_key is null or length(p_key) > 100 then
+    raise exception 'Unknown key' using errcode = '28000';
+  end if;
+  select * into c from public.autolog_connections where key_hash = extensions.digest(p_key, 'sha256');
+  if not found then
+    raise exception 'Unknown key' using errcode = '28000';
+  end if;
+  if not public.has_feature(c.user_id, 'apple_pay_autolog') then
+    raise exception 'Not available' using errcode = '42501';
+  end if;
+  if c.paused then
+    raise exception 'Paused' using errcode = '42501';
+  end if;
+  if v_amount is null or v_amount < 0 or v_amount > 1000000 then
+    raise exception 'Bad amount' using errcode = '22023';
+  end if;
+
+  if v_amount = 0 then
+    update public.autolog_connections set last_test_at = now(), last_received_at = now() where user_id = c.user_id;
+    return 'test';
+  end if;
+
+  if not exists (select 1 from public.group_members where group_id = c.group_id and user_id = c.user_id) then
+    raise exception 'Not a member of that group' using errcode = '42501';
+  end if;
+
+  update public.autolog_connections set last_received_at = now() where user_id = c.user_id;
+
+  v_merchant_key := public.autolog_merchant_key(v_merchant);
+  v_dedupe := c.user_id || ':' || v_amount || ':' || v_merchant_key || ':'
+    || to_char(date_trunc('minute', v_paid at time zone 'utc'), 'YYYYMMDDHH24MI');
+  if exists (select 1 from public.expenses where dedupe_key = v_dedupe)
+     or exists (select 1 from public.autolog_inbox where dedupe_key = v_dedupe) then
+    return 'duplicate';
+  end if;
+
+  if c.mode = 'auto' and v_currency = 'AED' then
+    select category_id into v_category from public.merchant_rules
+     where group_id = c.group_id and merchant_key = v_merchant_key;
+  end if;
+
+  if v_category is not null then
+    -- created_at = when they paid, so the row sorts and shows that time.
+    insert into public.expenses (group_id, kind, category_id, paid_by, amount, note, expense_date, created_at, source, dedupe_key)
+    values (c.group_id, 'expense', v_category, c.user_id, v_amount, v_merchant,
+            (v_paid at time zone 'Asia/Dubai')::date, v_paid, 'apple_pay', v_dedupe)
+    on conflict (dedupe_key) where dedupe_key is not null do nothing;
+    get diagnostics v_rows = row_count;
+    return case when v_rows = 0 then 'duplicate' else 'logged' end;
+  end if;
+
+  insert into public.autolog_inbox (group_id, user_id, merchant, amount, currency, card, paid_at, dedupe_key)
+  values (c.group_id, c.user_id, v_merchant, v_amount, v_currency, left(nullif(trim(p_card), ''), 60), v_paid, v_dedupe)
+  on conflict (dedupe_key) do nothing;
+  get diagnostics v_rows = row_count;
+  return case when v_rows = 0 then 'duplicate' else 'review' end;
+end;
+$$;
+
+-- Logs a To review payment as an expense; p_remember files that shop under
+-- the category from now on. Returns the new expense id.
+create or replace function public.autolog_review(p_inbox_id uuid, p_category_id uuid, p_remember boolean default true)
+returns uuid
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  r public.autolog_inbox%rowtype;
+  v_expense uuid;
+begin
+  select * into r from public.autolog_inbox
+   where id = p_inbox_id and user_id = auth.uid() and status = 'pending'
+   for update;
+  if not found then
+    raise exception 'Nothing to review' using errcode = 'P0002';
+  end if;
+  if not exists (select 1 from public.group_members where group_id = r.group_id and user_id = auth.uid()) then
+    raise exception 'Not a member of that group' using errcode = '42501';
+  end if;
+  if not exists (
+    select 1 from public.categories where id = p_category_id and (group_id is null or group_id = r.group_id)
+  ) then
+    raise exception 'Unknown category' using errcode = '22023';
+  end if;
+
+  insert into public.expenses (group_id, kind, category_id, paid_by, amount, note, expense_date, created_at, source, dedupe_key)
+  values (r.group_id, 'expense', p_category_id, r.user_id, r.amount, r.merchant,
+          (r.paid_at at time zone 'Asia/Dubai')::date, r.paid_at, 'apple_pay', r.dedupe_key)
+  returning id into v_expense;
+
+  update public.autolog_inbox
+     set status = 'logged', category_id = p_category_id, expense_id = v_expense
+   where id = r.id;
+
+  if p_remember then
+    insert into public.merchant_rules (group_id, merchant_key, merchant, category_id, created_by)
+    values (r.group_id, public.autolog_merchant_key(r.merchant), r.merchant, p_category_id, auth.uid())
+    on conflict (group_id, merchant_key) do update
+      set category_id = excluded.category_id, merchant = excluded.merchant, created_by = excluded.created_by, updated_at = now();
+  end if;
+
+  return v_expense;
+end;
+$$;
+
+create or replace function public.autolog_dismiss(p_inbox_id uuid)
+returns void
+language sql
+security definer
+set search_path = public
+as $$
+  update public.autolog_inbox set status = 'dismissed'
+   where id = p_inbox_id and user_id = auth.uid() and status = 'pending'
+$$;
+
+-- Puts a logged or dismissed payment back in To review, deleting the expense
+-- it created. A remembered shop rule stays.
+create or replace function public.autolog_undo(p_inbox_id uuid)
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  r public.autolog_inbox%rowtype;
+begin
+  select * into r from public.autolog_inbox where id = p_inbox_id and user_id = auth.uid() for update;
+  if not found then
+    raise exception 'Nothing to undo' using errcode = 'P0002';
+  end if;
+  update public.autolog_inbox set status = 'pending', category_id = null, expense_id = null where id = r.id;
+  if r.expense_id is not null then
+    delete from public.expenses where id = r.expense_id;
+  end if;
+end;
+$$;
+
+revoke execute on function public.autolog_create_key(uuid) from public, anon;
+revoke execute on function public.autolog_update_settings(text, boolean, uuid) from public, anon;
+revoke execute on function public.autolog_disconnect() from public, anon;
+revoke execute on function public.autolog_review(uuid, uuid, boolean) from public, anon;
+revoke execute on function public.autolog_dismiss(uuid) from public, anon;
+revoke execute on function public.autolog_undo(uuid) from public, anon;
+grant execute on function public.autolog_create_key(uuid) to authenticated;
+grant execute on function public.autolog_update_settings(text, boolean, uuid) to authenticated;
+grant execute on function public.autolog_disconnect() to authenticated;
+grant execute on function public.autolog_review(uuid, uuid, boolean) to authenticated;
+grant execute on function public.autolog_dismiss(uuid) to authenticated;
+grant execute on function public.autolog_undo(uuid) to authenticated;
+-- The shortcut has no Supabase session: the key is its credential.
+revoke execute on function public.autolog_ingest(text, numeric, text, text, text, timestamptz) from public;
+grant execute on function public.autolog_ingest(text, numeric, text, text, text, timestamptz) to anon, authenticated;

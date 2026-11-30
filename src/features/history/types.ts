@@ -49,6 +49,8 @@ export type HistoryMember = {
 export type HistoryTxn = {
   // Queued on this device, not yet synced
   pending?: boolean
+  // Logged from an Apple Pay payment by the auto-log shortcut
+  applePay?: boolean
   id: string
   kind: TxnKind
   amount: number

@@ -8,6 +8,7 @@ import { INCOME_COLOR, isIncome, signedAmount, signedNet } from '@/lib/transacti
 import { usePeriodTransactions } from '../queries'
 import DeleteTxnButton from '../deleteTxnButton/DeleteTxnButton'
 import PeriodTransactionsSkeleton from './PeriodTransactionsSkeleton'
+import { ApplePayTag } from '@/features/autolog/entryPoints/EntryPoints'
 
 // expense_date is a plain YYYY-MM-DD; format it in UTC so the viewer's zone can't shift the day.
 const dayLabel = (date: string) =>
@@ -51,6 +52,7 @@ export default function PeriodTransactions({ period }: { period?: string }) {
                     <div className="flex items-center gap-1.5 mt-[3px] min-w-0">
                       <MemberAvatar name={payer} color={t.payerColor} size={16} fontSize={9} />
                       <span className="text-meta font-medium truncate" style={{ color: 'var(--muted)' }}>{payer} · {t.categoryName}</span>
+                      {t.applePay && <ApplePayTag />}
                       {t.pending && <SyncingBadge />}
                     </div>
                   </div>

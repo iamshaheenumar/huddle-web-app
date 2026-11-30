@@ -1,12 +1,12 @@
 import { MONTHS } from '@/lib/constants'
 import type { MemberRow } from '@/features/common/queries'
 import { cashFlow, isIncome, type CashFlow } from '@/lib/transactions'
-import type { TxnKind } from '@/types'
+import type { ExpenseSource, TxnKind } from '@/types'
 import type { Period, PeriodSummary, HistoryCategory, EarlierMonth, HistoryMember, HistoryTxn, HistoryDay, CompareSide, CompareCategory, CompareMember, MonthComparison } from './types'
 
 export type BudgetRow = { id: string; month: number; year: number; total_amount: number }
 // kind is missing on rows cached before income existed; treat those as expenses.
-export type ExpRow = { id: string; kind?: TxnKind; pending?: boolean; note: string | null; amount: number; expense_date: string; created_at: string; category_id: string | null; paid_by: string; categories: { id: string; name: string; icon: string; color: string; bg_color: string } | null }
+export type ExpRow = { id: string; kind?: TxnKind; pending?: boolean; source?: ExpenseSource; note: string | null; amount: number; expense_date: string; created_at: string; category_id: string | null; paid_by: string; categories: { id: string; name: string; icon: string; color: string; bg_color: string } | null }
 export type BCRow = { budget_id: string; allocated_amount: number; categories: { id: string; name: string; icon: string; color: string; bg_color: string } | null }
 export type HistoryContext = { periods: Period[]; selected: Period; currentPeriod: Period }
 
@@ -60,6 +60,7 @@ const toTxn = (e: ExpRow, payer: MemberRow | undefined): HistoryTxn => ({
   id: e.id,
   kind: e.kind ?? 'expense',
   pending: e.pending,
+  applePay: e.source === 'apple_pay',
   amount: Number(e.amount),
   note: e.note,
   date: e.expense_date,

@@ -11,6 +11,7 @@ import { useSpendDay } from '../queries'
 import { dayLabel, isYesterday, timeLabel } from '../dates'
 import DayTransactionsSectionSkeleton from './DayTransactionsSectionSkeleton'
 import SyncingBadge from '@/features/common/SyncingBadge'
+import { ApplePayTag } from '@/features/autolog/entryPoints/EntryPoints'
 
 // Shows today's transactions; falls back to the latest day that had any.
 export default function DayTransactionsSection() {
@@ -57,6 +58,7 @@ export default function DayTransactionsSection() {
                     <span className="text-meta font-medium truncate" style={{ color: 'var(--muted)' }}>
                       {payer}{label ? ` · ${label}` : ''} · {exp.recurring ? 'Recurring' : timeLabel(exp.created_at)}
                     </span>
+                    {exp.applePay && <ApplePayTag />}
                     {exp.pending && <SyncingBadge />}
                   </div>
                 </div>

@@ -8,6 +8,12 @@
 do $$ begin perform cron.unschedule('process-recurring-expenses'); exception when others then null; end $$;
 
 drop table if exists
+  public.autolog_inbox,
+  public.merchant_rules,
+  public.autolog_connections,
+  public.user_feature_flags,
+  public.feature_flags,
+  public.app_admins,
   public.expenses,
   public.recurring_expenses,
   public.group_email_invites,
@@ -36,3 +42,20 @@ drop function if exists public.recurring_first_index_on_or_after(date, text, dat
 drop function if exists public.recurring_next_due(date, text, integer, text, date, integer, integer);
 drop function if exists public.recurring_occurrence(date, text, integer);
 drop function if exists public.recurring_today();
+drop function if exists public.autolog_undo(uuid);
+drop function if exists public.autolog_dismiss(uuid);
+drop function if exists public.autolog_review(uuid, uuid, boolean);
+drop function if exists public.autolog_ingest(text, numeric, text, text, text, timestamptz);
+drop function if exists public.autolog_disconnect();
+drop function if exists public.autolog_update_settings(text, boolean, uuid);
+drop function if exists public.autolog_create_key(uuid);
+drop function if exists public.autolog_merchant_key(text);
+drop function if exists public.admin_set_user_flag(uuid, text, boolean);
+drop function if exists public.admin_find_users(text);
+drop function if exists public.admin_list_flag_users(text);
+drop function if exists public.admin_set_flag_global(text, boolean);
+drop function if exists public.admin_list_flags();
+drop function if exists public.assert_app_admin();
+drop function if exists public.is_app_admin();
+drop function if exists public.my_features();
+drop function if exists public.has_feature(uuid, text);

@@ -19,6 +19,7 @@ import { todayDate, yesterdayDate } from '@/features/dashboard/dates'
 import type { RecurringRow } from '@/features/recurring/queries'
 import RecurringSection, { type RecurringSettings } from '../recurringSection/RecurringSection'
 import KindToggle from '../kindToggle/KindToggle'
+import { AddExpenseTip } from '@/features/autolog/entryPoints/EntryPoints'
 import type { ExpenseAddData } from '../queries'
 import type { Category, TxnKind } from '@/types'
 
@@ -391,6 +392,7 @@ export default function ExpenseAddForm({ data, startRecurring, startIncome, edit
 
       {/* Add button */}
       <div className="sticky bottom-0 px-5 mt-auto pt-6 pb-[calc(env(safe-area-inset-bottom)+16px)]" style={{ background: 'linear-gradient(180deg,rgba(246,243,238,0),var(--background) 38%)' }}>
+        {!editing && !income && !recurring && <AddExpenseTip />}
         <button
           onClick={handleAdd}
           disabled={loading || !ready}

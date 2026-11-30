@@ -5,6 +5,7 @@ import { createClient } from '@/lib/supabase/client'
 import { useSession } from '@/lib/query/session'
 import { getActiveGroup, listUserGroups } from '@/lib/group'
 import { getOrCreateProfile } from '@/lib/profile'
+import type { FeatureKey } from '@/lib/features'
 import type { Category, Profile } from '@/types'
 
 export type MemberRow = { user_id: string; role: 'owner' | 'member'; profiles: { display_name: string; avatar_color: string } | null }
@@ -39,6 +40,27 @@ export function useProfile() {
     },
     enabled: !!user,
   })
+}
+
+// Flags on for the signed-in user. Persisted with the rest of the cache so a
+// gated screen doesn't flash in or out when offline.
+export function useFeatures() {
+  const { user } = useAppContext()
+  return useQuery({
+    queryKey: ['features', user?.id],
+    queryFn: async (): Promise<FeatureKey[]> => {
+      const { data, error } = await createClient().rpc('my_features')
+      if (error) throw error
+      return (data as FeatureKey[] | null) ?? []
+    },
+    enabled: !!user,
+  })
+}
+
+// Off until the user's flags have loaded.
+export function useFeature(key: FeatureKey): boolean {
+  const { data } = useFeatures()
+  return data?.includes(key) ?? false
 }
 
 export function useGroups() {
