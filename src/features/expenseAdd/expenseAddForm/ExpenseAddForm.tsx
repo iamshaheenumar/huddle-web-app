@@ -13,6 +13,7 @@ import {
 } from '@/lib/query/mutations'
 import { persistNow } from '@/lib/query/client'
 import { CURRENCY } from '@/lib/constants'
+import { cleanAmount, groupAmount } from '@/lib/amount'
 import { INCOME_COLOR } from '@/lib/transactions'
 import { createsFirstPayment, editedPosition, initialPosition } from '@/lib/recurring'
 import { todayDate, yesterdayDate } from '@/features/dashboard/dates'
@@ -31,21 +32,6 @@ type Props = {
   startIncome?: boolean
   // Edits this recurring payment instead of adding an expense.
   editing?: RecurringRow
-}
-
-// What was typed, as a plain number string: digits, one point, two decimals at most.
-function cleanAmount(input: string) {
-  const [whole, ...rest] = input.replace(/[^0-9.]/g, '').split('.')
-  const int = whole.replace(/^0+(?=\d)/, '') || (rest.length ? '0' : '')
-  return rest.length ? `${int}.${rest.join('').slice(0, 2)}` : int
-}
-
-// "1250.5" → "1,250.5", keeping a trailing "." while it's being typed.
-function groupAmount(raw: string) {
-  if (!raw) return ''
-  const [int, dec] = raw.split('.')
-  const grouped = Number(int || '0').toLocaleString('en-US')
-  return dec === undefined ? grouped : `${grouped}.${dec}`
 }
 
 export default function ExpenseAddForm({ data, startRecurring, startIncome, editing }: Props) {

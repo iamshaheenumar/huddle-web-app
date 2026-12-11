@@ -3,7 +3,7 @@
 import { useMutationState, type QueryClient } from '@tanstack/react-query'
 import { createClient } from '@/lib/supabase/client'
 import { revalidateAppData } from '@/lib/actions'
-import type { EndType, Frequency, TxnKind } from '@/types'
+import type { DebtEntryType, DebtType, EndType, Frequency, TxnKind } from '@/types'
 
 export const ADD_EXPENSE = ['expense', 'add'] as const
 export const DELETE_EXPENSE = ['expense', 'delete'] as const
@@ -11,6 +11,11 @@ export const ADD_RECURRING = ['recurring', 'add'] as const
 export const UPDATE_RECURRING = ['recurring', 'update'] as const
 export const TOGGLE_RECURRING = ['recurring', 'toggle'] as const
 export const DELETE_RECURRING = ['recurring', 'delete'] as const
+export const ADD_DEBT = ['debt', 'add'] as const
+export const UPDATE_DEBT = ['debt', 'update'] as const
+export const DELETE_DEBT = ['debt', 'delete'] as const
+export const ADD_DEBT_ENTRY = ['debt', 'addEntry'] as const
+export const DELETE_DEBT_ENTRY = ['debt', 'deleteEntry'] as const
 
 // A new expense as queued while (possibly) offline. The id is generated on the
 // device so a retried insert can't create a duplicate.
@@ -19,7 +24,8 @@ export type ExpenseDraft = {
   group_id: string
   // Missing on drafts queued before income existed: those are expenses.
   kind?: TxnKind
-  // null for income
+  // null for income. Also null for a payment towards a debt that hasn't synced
+  // yet: it takes the debt's category when it's sent.
   category_id: string | null
   paid_by: string
   amount: number
@@ -27,6 +33,8 @@ export type ExpenseDraft = {
   expense_date: string
   created_at: string
   recurring_id?: string | null
+  // A payment towards this debt.
+  debt_id?: string | null
   // Display-only joins so the row renders before it syncs; never sent to the server.
   profiles: { display_name: string; avatar_color: string } | null
   categories: { name: string; icon: string; color: string; bg_color: string } | null
@@ -69,6 +77,52 @@ export type RecurringUpdate = { rule: RecurringRule; categories: CategoryDisplay
 export type RecurringToggle = { id: string; is_active: boolean }
 export type RecurringDelete = { id: string }
 
+// A debt's editable fields, as sent to create_debt() or saved by an edit.
+// category_id null on a new debt: create_debt() uses the group's "Loans & EMIs".
+export type DebtFields = {
+  id: string
+  group_id: string
+  name: string
+  lender: string | null
+  type: DebtType
+  opening_balance: number
+  original_amount: number | null
+  counts_as_spending: boolean
+  category_id: string | null
+}
+
+export type DebtDraft = {
+  debt: DebtFields
+  created_at: string
+  // Display-only, never sent.
+  categories: CategoryDisplay | null
+}
+export type DebtUpdate = { debt: DebtFields; updated_at: string; categories: CategoryDisplay | null }
+export type DebtDelete = { id: string }
+
+// A charge, a correction, or a payment on a debt kept outside the budget.
+export type DebtEntryDraft = {
+  id: string
+  debt_id: string
+  group_id: string
+  type: DebtEntryType
+  amount: number
+  entry_date: string
+  paid_by: string | null
+  note: string | null
+  created_at: string
+}
+export type DebtEntryDelete = { id: string }
+
+// The category a debt files its payments under, once the debt is on the server.
+async function debtCategory(debtId: string): Promise<string> {
+  const { data, error } = await createClient().from('debts').select('category_id').eq('id', debtId).maybeSingle()
+  if (error) throw error
+  const id = (data as { category_id: string | null } | null)?.category_id
+  if (!id) throw new Error('That debt has no category for its payments')
+  return id
+}
+
 // Registered on the client before the persisted cache is restored, so queued
 // mutations saved in a previous session can run again without their component.
 export function registerMutationDefaults(queryClient: QueryClient) {
@@ -79,8 +133,9 @@ export function registerMutationDefaults(queryClient: QueryClient) {
 
   queryClient.setMutationDefaults(ADD_EXPENSE, {
     mutationFn: async (d: ExpenseDraft) => {
+      const category_id = d.category_id ?? (d.debt_id && d.kind !== 'income' ? await debtCategory(d.debt_id) : null)
       // kind is only sent for income; expenses rely on the column default.
-      const row = { id: d.id, group_id: d.group_id, ...(d.kind === 'income' && { kind: d.kind }), category_id: d.category_id, paid_by: d.paid_by, amount: d.amount, note: d.note, expense_date: d.expense_date, created_at: d.created_at }
+      const row = { id: d.id, group_id: d.group_id, ...(d.kind === 'income' && { kind: d.kind }), category_id, paid_by: d.paid_by, amount: d.amount, note: d.note, expense_date: d.expense_date, created_at: d.created_at, ...(d.debt_id && { debt_id: d.debt_id }) }
       const { error } = await createClient().from('expenses').insert(row as never)
       // 23505: an earlier attempt already inserted this id.
       if (error && error.code !== '23505') throw error
@@ -142,6 +197,69 @@ export function registerMutationDefaults(queryClient: QueryClient) {
       if (error) throw error
     },
     ...recurringWrite,
+  })
+
+  const refreshAfterDebtWrite = () =>
+    Promise.all([
+      queryClient.invalidateQueries({ queryKey: ['debts'] }),
+      queryClient.invalidateQueries({ queryKey: ['expenses'] }),
+      // The first debt creates the group's "Loans & EMIs" category.
+      queryClient.invalidateQueries({ queryKey: ['categories'] }),
+    ])
+
+  // Debt writes share the expenses scope so they run in the order they were
+  // made: a payment queued offline never reaches the server before its debt.
+  const debtWrite = {
+    onSuccess: () => { revalidateAppData().catch(() => {}) },
+    onSettled: refreshAfterDebtWrite,
+    scope: { id: 'expenses' },
+    retry: 3,
+  }
+
+  queryClient.setMutationDefaults(ADD_DEBT, {
+    mutationFn: async ({ debt }: DebtDraft) => {
+      // Ids come from the device, so a retry is a no-op on the server.
+      const { error } = await createClient().rpc('create_debt', { p_debt: debt } as never)
+      if (error) throw error
+    },
+    ...debtWrite,
+  })
+
+  queryClient.setMutationDefaults(UPDATE_DEBT, {
+    mutationFn: async ({ debt: d, updated_at }: DebtUpdate) => {
+      // A debt never moves to another group. A null category is one the server
+      // hadn't assigned yet when the edit was made: keep the server's.
+      const fields = { name: d.name, lender: d.lender, type: d.type, opening_balance: d.opening_balance, original_amount: d.original_amount, counts_as_spending: d.counts_as_spending, ...(d.category_id && { category_id: d.category_id }), updated_at }
+      const { error } = await createClient().from('debts').update(fields as never).eq('id', d.id)
+      if (error) throw error
+    },
+    ...debtWrite,
+  })
+
+  queryClient.setMutationDefaults(DELETE_DEBT, {
+    mutationFn: async ({ id }: DebtDelete) => {
+      // Its payments stay in History, unlinked; its entries go with it.
+      const { error } = await createClient().from('debts').delete().eq('id', id)
+      if (error) throw error
+    },
+    ...debtWrite,
+  })
+
+  queryClient.setMutationDefaults(ADD_DEBT_ENTRY, {
+    mutationFn: async (d: DebtEntryDraft) => {
+      const { error } = await createClient().from('debt_entries').insert(d as never)
+      // 23505: an earlier attempt already inserted this id.
+      if (error && error.code !== '23505') throw error
+    },
+    ...debtWrite,
+  })
+
+  queryClient.setMutationDefaults(DELETE_DEBT_ENTRY, {
+    mutationFn: async ({ id }: DebtEntryDelete) => {
+      const { error } = await createClient().from('debt_entries').delete().eq('id', id)
+      if (error) throw error
+    },
+    ...debtWrite,
   })
 
   queryClient.setMutationDefaults(DELETE_EXPENSE, {
