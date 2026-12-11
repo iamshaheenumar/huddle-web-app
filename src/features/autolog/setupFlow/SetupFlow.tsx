@@ -8,7 +8,7 @@ import {
 } from '@phosphor-icons/react'
 import { AUTOLOG_PATH } from '@/lib/constants'
 import { useAppContext } from '@/features/common/queries'
-import { isIPhone, useAutologConnection, useCreateAutologKey } from '../queries'
+import { isIPhone, useAutologConnection, useCreateAutologKey, useRevealAutologKey } from '../queries'
 import {
   BackButton, Chip, NumberedSteps, card, primaryButton, primaryStyle, secondaryButton, secondaryStyle,
 } from '../autologUi/AutologUi'
@@ -215,30 +215,35 @@ function ActionStep({ keyValue, onKey, onNext }: { keyValue: string | null; onKe
   const { group } = useAppContext()
   const { data: connection } = useAutologConnection()
   const createKey = useCreateAutologKey()
+  const reveal = useRevealAutologKey()
+  const [oldKey, setOldKey] = useState(false)
   const started = useRef(false)
   const url = useSyncExternalStore(noSubscribe, () => `${window.location.origin}${AUTOLOG_PATH}`, () => null)
 
-  // Someone already connected is here to reread the steps: making a key would
-  // stop the one their automation uses (and move logging to the active group),
-  // so that only happens when they ask for it.
+  // Someone already connected gets their current key back, so they can copy it
+  // again. A new key only comes when they ask: it stops the one their
+  // automation uses (and moves logging to the active group).
   const make = () => {
     if (!group) return
     // The key belongs to the group payments already go to, if there is one.
-    createKey.mutate(connection?.group_id ?? group.id, { onSuccess: onKey })
+    createKey.mutate(connection?.group_id ?? group.id, { onSuccess: k => { setOldKey(false); onKey(k) } })
   }
-  // One key per visit to setup for a new connection; going back and forward keeps it.
+  const show = () => reveal.mutate(undefined, { onSuccess: k => (k ? onKey(k) : setOldKey(true)) })
+  // Once per visit to setup; going back and forward keeps the key.
   useEffect(() => {
-    if (keyValue || started.current || !group || connection !== null) return
+    if (keyValue || started.current || !group || connection === undefined) return
     started.current = true
-    make()
+    if (connection) show()
+    else make()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [group, keyValue, connection])
 
   const connected = !keyValue && !!connection
+  const failed = createKey.isError || reveal.isError
   const header = keyValue ? `Bearer ${keyValue}` : null
   const headerShown = keyValue
     ? `Bearer ${keyValue}`
-    : connected ? `Bearer hk_••••${connection?.key_last4}` : createKey.isError ? 'Couldn’t make a key' : 'Making your key…'
+    : oldKey ? `Bearer hk_••••${connection?.key_last4}` : failed ? 'Couldn’t get your key' : 'Getting your key…'
 
   return (
     <>
@@ -253,18 +258,18 @@ function ActionStep({ keyValue, onKey, onNext }: { keyValue: string | null; onKe
         <>
           Under <strong>Headers</strong>, tap <strong>Add new header</strong>. Type <strong>Authorization</strong> as the key, then copy this and paste it as the text.
           <CopyRow label="your key" value={header} shown={headerShown} />
-          {connected && (
+          {oldKey && !keyValue && (
             <div className="flex items-center gap-2 mt-2">
               <span className="flex-1 text-meta font-semibold leading-relaxed" style={{ color: 'var(--muted)' }}>
-                For your safety Huddle only shows a key once. Setting up again? Make a new one.
+                Your key was made before Huddle could show keys again. Make a new one and paste it here instead. The old one stops working.
               </span>
               <button type="button" onClick={make} disabled={createKey.isPending} className="h-10 px-3 rounded-[12px] text-body font-extrabold disabled:opacity-50 shrink-0" style={secondaryStyle}>
                 {createKey.isPending ? 'Making…' : 'New key'}
               </button>
             </div>
           )}
-          {createKey.isError && !connected && (
-            <button type="button" onClick={make} className="mt-2 h-10 px-3 rounded-[12px] text-body font-extrabold" style={secondaryStyle}>Try again</button>
+          {failed && !keyValue && !oldKey && (
+            <button type="button" onClick={connected ? show : make} className="mt-2 h-10 px-3 rounded-[12px] text-body font-extrabold" style={secondaryStyle}>Try again</button>
           )}
         </>,
         <>
@@ -292,7 +297,7 @@ function ActionStep({ keyValue, onKey, onNext }: { keyValue: string | null; onKe
       </details>
 
       <div className="mt-auto flex flex-col gap-2">
-        <button type="button" onClick={onNext} disabled={!keyValue && !connected} className={`${primaryButton} disabled:opacity-50`} style={primaryStyle}>Done, test it</button>
+        <button type="button" onClick={onNext} disabled={!keyValue && !oldKey} className={`${primaryButton} disabled:opacity-50`} style={primaryStyle}>Done, test it</button>
         <a href="shortcuts://" className={secondaryButton} style={secondaryStyle}>Open Shortcuts <ArrowSquareOut size={18} weight="bold" /></a>
       </div>
     </>
