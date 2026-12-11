@@ -3,10 +3,10 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import Link from 'next/link'
 import {
-  ArrowSquareOut, CaretDown, CaretLeft, Check, Clock, Copy, DeviceMobile, Info, Key, Lightning, ShieldCheck,
+  ArrowSquareOut, CaretDown, CaretLeft, Check, Clock, Copy, DeviceMobile, Info, Lightning, ShieldCheck,
   ShoppingCart, UsersThree, Wallet, WarningCircle,
 } from '@phosphor-icons/react'
-import { APPLE_PAY_SHORTCUT_NAME, APPLE_PAY_SHORTCUT_URL } from '@/lib/constants'
+import { AUTOLOG_PATH } from '@/lib/constants'
 import { useAppContext } from '@/features/common/queries'
 import { isIPhone, useAutologConnection, useCreateAutologKey } from '../queries'
 import {
@@ -15,8 +15,8 @@ import {
 
 const noSubscribe = () => () => {}
 
-type Step = 'intro' | 'shortcut' | 'automation' | 'test' | 'connected'
-const NUMBERED: Partial<Record<Step, number>> = { shortcut: 1, automation: 2, test: 3 }
+type Step = 'intro' | 'automation' | 'action' | 'test' | 'connected'
+const NUMBERED: Partial<Record<Step, number>> = { automation: 1, action: 2, test: 3 }
 
 // The whole setup is one screen so the one-time key stays in memory: it is
 // never put in the URL or the persisted query cache.
@@ -33,7 +33,7 @@ export default function SetupFlow() {
   }
 
   const back = (): Step | null =>
-    step === 'shortcut' ? 'intro' : step === 'automation' ? 'shortcut' : step === 'test' ? 'automation' : null
+    step === 'automation' ? 'intro' : step === 'action' ? 'automation' : step === 'test' ? 'action' : null
   const prev = back()
 
   return (
@@ -50,9 +50,9 @@ export default function SetupFlow() {
         {step === 'intro' && <span className="text-meta font-bold" style={{ color: 'var(--ink-2)' }}>Automations</span>}
       </div>
 
-      {step === 'intro' && <Intro onStart={() => go('shortcut')} />}
-      {step === 'shortcut' && <ShortcutStep keyValue={key} onKey={setKey} onNext={() => go('automation')} />}
-      {step === 'automation' && <AutomationStep onNext={() => go('test')} />}
+      {step === 'intro' && <Intro onStart={() => go('automation')} />}
+      {step === 'automation' && <AutomationStep onNext={() => go('action')} />}
+      {step === 'action' && <ActionStep keyValue={key} onKey={setKey} onNext={() => go('test')} />}
       {step === 'test' && <TestStep onNext={() => go('connected')} />}
       {step === 'connected' && <Connected />}
     </div>
@@ -94,7 +94,7 @@ function Intro({ onStart }: { onStart: () => void }) {
 
   const how = [
     { icon: <DeviceMobile size={19} />, bg: 'var(--primary-soft)', color: 'var(--primary-text)', title: 'You tap to pay', body: 'Pay with Apple Pay the way you already do. Nothing changes at the till.' },
-    { icon: <Lightning size={19} />, bg: 'var(--warning-soft)', color: 'var(--warning)', title: 'Your iPhone runs a shortcut', body: 'A Shortcuts automation picks up the amount, shop and card, and sends them to Huddle in the background.' },
+    { icon: <Lightning size={19} />, bg: 'var(--warning-soft)', color: 'var(--warning)', title: 'Your iPhone runs an automation', body: 'A Shortcuts automation picks up the amount, shop and card, and sends them to Huddle in the background.' },
     { icon: <Check size={19} weight="bold" />, bg: 'var(--income-soft)', color: 'var(--income-text)', title: 'Huddle logs the expense', body: "Shops you've seen before go straight into the right category. A new shop waits for you to pick one, once." },
   ]
 
@@ -133,7 +133,7 @@ function Intro({ onStart }: { onStart: () => void }) {
 
       <div className="flex items-center gap-2 text-meta font-semibold" style={{ color: 'var(--muted)' }}>
         <Clock size={16} aria-hidden="true" />
-        <span>About 3 minutes · iPhone with iOS 17 or later</span>
+        <span>About 5 minutes · iPhone with iOS 17 or later</span>
       </div>
 
       <div className="mt-auto flex flex-col gap-2">
@@ -149,15 +149,77 @@ function Intro({ onStart }: { onStart: () => void }) {
   )
 }
 
-function ShortcutStep({ keyValue, onKey, onNext }: { keyValue: string | null; onKey: (k: string) => void; onNext: () => void }) {
+function AutomationStep({ onNext }: { onNext: () => void }) {
+  return (
+    <>
+      <Title sub="First, tell your iPhone to do something each time you pay with Apple Pay. You set this up once, in the Shortcuts app.">
+        Make the automation
+      </Title>
+
+      <NumberedSteps steps={[
+        <>Open the Shortcuts app and tap <strong>Automation</strong> at the bottom.<br /><Chip>Automation</Chip></>,
+        <>Tap <strong>+</strong> at the top right, then scroll down and tap <strong>Wallet</strong>.<br /><Chip>+</Chip><Chip>Wallet</Chip></>,
+        <>Tap <strong>Choose</strong>, tick the cards you pay household costs with, then tap <strong>Done</strong>. It now reads &ldquo;When I tap any of &hellip; Wallet passes or payment cards&rdquo;.</>,
+        <>Pick <strong>Run Immediately</strong> so it doesn&apos;t ask you every time, then tap <strong>Next</strong>.<br /><Chip>Run Immediately</Chip><Chip>Next</Chip></>,
+        <>Tap <strong>New Blank Automation</strong>. Keep this screen open in Shortcuts and come back here.<br /><Chip>New Blank Automation</Chip></>,
+      ]} />
+
+      <div className="flex gap-2.5 items-start rounded-[16px] px-3.5 py-3" style={{ background: 'var(--primary-soft)' }}>
+        <Info size={18} className="shrink-0 mt-px" style={{ color: 'var(--primary-text)' }} aria-hidden="true" />
+        <p className="text-body font-semibold leading-relaxed" style={{ color: 'var(--ink)' }}>
+          Don&apos;t see <strong>Wallet</strong>? Some iOS versions call it <strong>Transaction</strong>. It works the same way. Turn off <strong>Notify When Run</strong> on the same screen if you want it silent.
+        </p>
+      </div>
+
+      <div className="mt-auto flex flex-col gap-2">
+        <button type="button" onClick={onNext} className={primaryButton} style={primaryStyle}>Next: send payments to Huddle</button>
+        <a href="shortcuts://" className={secondaryButton} style={secondaryStyle}>Open Shortcuts <ArrowSquareOut size={18} weight="bold" /></a>
+      </div>
+    </>
+  )
+}
+
+// A value to paste into Shortcuts, with its own Copy button. Only one thing
+// fits on the clipboard, so each value is copied right before it's needed.
+function CopyRow({ label, value, shown, disabled }: { label: string; value: string | null; shown?: React.ReactNode; disabled?: boolean }) {
+  const [copied, setCopied] = useState(false)
+  async function copy() {
+    if (!value) return
+    try {
+      await navigator.clipboard.writeText(value)
+      setCopied(true)
+      setTimeout(() => setCopied(false), 2500)
+    } catch {
+      setCopied(false)
+    }
+  }
+  return (
+    <div className="flex items-center gap-2.5 rounded-[14px] py-1.5 pr-1.5 pl-3.5 mt-2" style={{ background: 'var(--subtle)' }}>
+      <code className="flex-1 min-w-0 break-all text-meta font-semibold" style={{ color: 'var(--ink)' }}>{shown ?? value}</code>
+      <button
+        type="button"
+        onClick={copy}
+        disabled={!value || disabled}
+        aria-label={`Copy ${label}`}
+        className="h-10 px-3 rounded-[12px] flex items-center gap-1.5 text-body font-extrabold disabled:opacity-50 shrink-0"
+        style={copied ? { background: 'var(--income-soft)', color: 'var(--income-text)' } : secondaryStyle}
+      >
+        {copied ? <Check size={16} weight="bold" /> : <Copy size={16} />}
+        {copied ? 'Copied' : 'Copy'}
+      </button>
+    </div>
+  )
+}
+
+function ActionStep({ keyValue, onKey, onNext }: { keyValue: string | null; onKey: (k: string) => void; onNext: () => void }) {
   const { group } = useAppContext()
   const { data: connection } = useAutologConnection()
   const createKey = useCreateAutologKey()
-  const [copied, setCopied] = useState(false)
   const started = useRef(false)
+  const url = useSyncExternalStore(noSubscribe, () => `${window.location.origin}${AUTOLOG_PATH}`, () => null)
 
   // Someone already connected is here to reread the steps: making a key would
-  // stop the one their shortcut uses (and move logging to the active group),
+  // stop the one their automation uses (and move logging to the active group),
   // so that only happens when they ask for it.
   const make = () => {
     if (!group) return
@@ -173,105 +235,79 @@ function ShortcutStep({ keyValue, onKey, onNext }: { keyValue: string | null; on
   }, [group, keyValue, connection])
 
   const connected = !keyValue && !!connection
-
-  async function copy() {
-    if (!keyValue) return
-    try {
-      await navigator.clipboard.writeText(keyValue)
-      setCopied(true)
-    } catch {
-      setCopied(false)
-    }
-  }
+  const header = keyValue ? `Bearer ${keyValue}` : null
+  const headerShown = keyValue
+    ? `Bearer ${keyValue}`
+    : connected ? `Bearer hk_••••${connection?.key_last4}` : createKey.isError ? 'Couldn’t make a key' : 'Making your key…'
 
   return (
     <>
-      <Title sub="This shortcut is what sends a payment to Huddle. It needs your private key so Huddle knows the payment is yours.">
-        Add the Huddle shortcut
+      <Title sub="Now add one action to the automation. It sends the amount, shop and card to Huddle each time you pay.">
+        Send payments to Huddle
       </Title>
 
-      <section aria-labelledby="keyLabel" className="rounded-[22px] p-4 flex flex-col gap-3" style={card}>
-        <div className="flex items-center gap-2">
-          <Key size={18} style={{ color: 'var(--ink)' }} aria-hidden="true" />
-          <h2 id="keyLabel" className="text-row font-extrabold" style={{ color: 'var(--ink)' }}>Your private key</h2>
-        </div>
-        <div className="flex items-center gap-2.5 rounded-[14px] py-1.5 pr-1.5 pl-3.5" style={{ background: 'var(--subtle)' }}>
-          <code className="flex-1 min-w-0 break-all text-body font-semibold" style={{ color: 'var(--ink)' }}>
-            {keyValue ?? (connected ? `hk_••••${connection?.key_last4}` : createKey.isError ? 'Couldn’t make a key' : 'Making your key…')}
-          </code>
-          {connected ? (
-            <button type="button" onClick={make} disabled={createKey.isPending} className="h-11 px-3.5 rounded-[12px] text-body font-extrabold disabled:opacity-50" style={secondaryStyle}>
-              {createKey.isPending ? 'Making…' : 'New key'}
-            </button>
-          ) : createKey.isError ? (
-            <button type="button" onClick={make} className="h-11 px-3.5 rounded-[12px] text-body font-extrabold" style={secondaryStyle}>Retry</button>
-          ) : (
-            <button
-              type="button"
-              onClick={copy}
-              disabled={!keyValue}
-              className="h-11 px-3.5 rounded-[12px] flex items-center gap-1.5 text-body font-extrabold disabled:opacity-50"
-              style={copied ? { background: 'var(--income-soft)', color: 'var(--income-text)' } : secondaryStyle}
-            >
-              {copied ? <Check size={16} weight="bold" /> : <Copy size={16} />}
-              {copied ? 'Copied' : 'Copy'}
-            </button>
-          )}
-        </div>
-        <p className="text-meta font-semibold leading-relaxed rounded-[12px] px-3 py-2.5" style={{ background: 'var(--warning-soft)', color: 'var(--warning)' }}>
-          {connected
-            ? 'Your shortcut already has this key. Only make a new one if you’re adding the shortcut again: the current key stops working at once.'
-            : 'Anyone with this key can add expenses to your group. Keep it to yourself. You can replace it in settings at any time.'}
-        </p>
-      </section>
-
       <NumberedSteps steps={[
-        <>Tap <strong>Copy</strong> to copy your key.</>,
-        <>Tap <strong>Get the shortcut</strong>. It opens in the Shortcuts app.</>,
-        <>Tap <strong>Add Shortcut</strong>, paste your key when it asks, then come back here.</>,
+        <>Tap <strong>Add Action</strong>, search for <strong>Get Contents of URL</strong> and tap it.<br /><Chip>Get Contents of URL</Chip></>,
+        <>Copy this address, tap <strong>URL</strong> in the action and paste it.<CopyRow label="address" value={url} /></>,
+        <>Tap the <strong>&gt;</strong> arrow on the action to show more, then set <strong>Method</strong> to <strong>POST</strong>.<br /><Chip>Method: POST</Chip></>,
+        <>
+          Under <strong>Headers</strong>, tap <strong>Add new header</strong>. Type <strong>Authorization</strong> as the key, then copy this and paste it as the text.
+          <CopyRow label="your key" value={header} shown={headerShown} />
+          {connected && (
+            <div className="flex items-center gap-2 mt-2">
+              <span className="flex-1 text-meta font-semibold leading-relaxed" style={{ color: 'var(--muted)' }}>
+                For your safety Huddle only shows a key once. Setting up again? Make a new one.
+              </span>
+              <button type="button" onClick={make} disabled={createKey.isPending} className="h-10 px-3 rounded-[12px] text-body font-extrabold disabled:opacity-50 shrink-0" style={secondaryStyle}>
+                {createKey.isPending ? 'Making…' : 'New key'}
+              </button>
+            </div>
+          )}
+          {createKey.isError && !connected && (
+            <button type="button" onClick={make} className="mt-2 h-10 px-3 rounded-[12px] text-body font-extrabold" style={secondaryStyle}>Try again</button>
+          )}
+        </>,
+        <>
+          Set <strong>Request Body</strong> to <strong>JSON</strong>. Tap <strong>Add new field</strong>, choose <strong>Text</strong>, and add these three:
+          <ul className="mt-2 flex flex-col gap-1.5">
+            <FieldRow name="amount" value="Amount" />
+            <FieldRow name="merchant" value="Merchant" />
+            <FieldRow name="card" value="Card or Pass" />
+          </ul>
+          <span className="block mt-2 text-meta font-semibold leading-relaxed" style={{ color: 'var(--ink-2)' }}>
+            Type the name exactly as shown, all lowercase. For the value, tap <strong>Shortcut Input</strong> above the keyboard, tap it again in the box, and pick the item.
+          </span>
+        </>,
+        <>Tap <strong>Done</strong> at the top right to save the automation.<br /><Chip>Done</Chip></>,
       ]} />
 
+      <details className="rounded-[18px] px-4" style={card}>
+        <summary className="list-none cursor-pointer flex items-center justify-between min-h-[52px] text-body font-extrabold" style={{ color: 'var(--ink)' }}>
+          Optional: send the exact time too
+          <CaretDown size={16} weight="bold" style={{ color: 'var(--icon-subtle)' }} aria-hidden="true" />
+        </summary>
+        <p className="pb-4 text-body font-semibold leading-relaxed" style={{ color: 'var(--ink-2)' }}>
+          Without it, Huddle uses the moment the payment arrives, which is nearly always the same. To add it, make a fourth Text field named <strong>date</strong>. For the value pick <strong>Current Date</strong>, tap it, and set <strong>Date Format</strong> to <strong>ISO 8601</strong> (turn on <strong>Include ISO 8601 Time</strong> if you see it). Other formats are ignored.
+        </p>
+      </details>
+
       <div className="mt-auto flex flex-col gap-2">
-        {APPLE_PAY_SHORTCUT_URL ? (
-          <a href={APPLE_PAY_SHORTCUT_URL} className={primaryButton} style={primaryStyle}>
-            Get the shortcut <ArrowSquareOut size={18} weight="bold" />
-          </a>
-        ) : (
-          <p className="rounded-[16px] px-4 py-3 text-body font-semibold text-center" style={{ background: 'var(--subtle)', color: 'var(--ink)' }}>The shortcut link isn&apos;t ready yet.</p>
-        )}
-        <button type="button" onClick={onNext} disabled={!keyValue && !connected} className={`${secondaryButton} disabled:opacity-50`} style={secondaryStyle}>I&apos;ve added it</button>
+        <button type="button" onClick={onNext} disabled={!keyValue && !connected} className={`${primaryButton} disabled:opacity-50`} style={primaryStyle}>Done, test it</button>
+        <a href="shortcuts://" className={secondaryButton} style={secondaryStyle}>Open Shortcuts <ArrowSquareOut size={18} weight="bold" /></a>
       </div>
     </>
   )
 }
 
-function AutomationStep({ onNext }: { onNext: () => void }) {
+function FieldRow({ name, value }: { name: string; value: string }) {
   return (
-    <>
-      <Title sub="Now tell your iPhone to run the shortcut after each Apple Pay payment. You do this once, in the Shortcuts app.">
-        Run it every time you pay
-      </Title>
-
-      <NumberedSteps steps={[
-        <>Open Shortcuts and go to the Automation tab at the bottom.<br /><Chip>Automation</Chip></>,
-        <>Tap <strong>+</strong> to make a new automation, then choose <strong>Transaction</strong>.<br /><Chip>+</Chip><Chip>Transaction</Chip></>,
-        <>Tick the cards you pay household costs with. Leave the other options on <strong>Any</strong>.</>,
-        <>Pick <strong>Run Immediately</strong> so it doesn&apos;t ask you every time, then tap Next.<br /><Chip>Run Immediately</Chip></>,
-        <>Choose <strong>{APPLE_PAY_SHORTCUT_NAME}</strong> from your shortcuts. That&apos;s it.<br /><Chip tone="strong"><Lightning size={12} weight="fill" />{APPLE_PAY_SHORTCUT_NAME}</Chip></>,
-      ]} />
-
-      <div className="flex gap-2.5 items-start rounded-[16px] px-3.5 py-3" style={{ background: 'var(--primary-soft)' }}>
-        <Info size={18} className="shrink-0 mt-px" style={{ color: 'var(--primary-text)' }} aria-hidden="true" />
-        <p className="text-body font-semibold leading-relaxed" style={{ color: 'var(--ink)' }}>
-          Want it silent? Turn off <strong>Notify When Run</strong> on the same screen. Huddle still logs every payment.
-        </p>
-      </div>
-
-      <div className="mt-auto flex flex-col gap-2">
-        <button type="button" onClick={onNext} className={primaryButton} style={primaryStyle}>Done, test it</button>
-        <a href="shortcuts://" className={secondaryButton} style={secondaryStyle}>Open Shortcuts <ArrowSquareOut size={18} weight="bold" /></a>
-      </div>
-    </>
+    <li className="flex items-center gap-2 flex-wrap">
+      <code className="rounded-[8px] px-2 py-0.5 text-meta font-extrabold" style={{ background: 'var(--subtle)', color: 'var(--ink)' }}>{name}</code>
+      <span className="text-meta font-semibold" style={{ color: 'var(--muted)' }}>→</span>
+      <span className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-meta font-extrabold" style={{ background: 'var(--inverse)', color: 'var(--on-inverse)' }}>
+        <span className="opacity-70">Shortcut Input ›</span> {value}
+      </span>
+    </li>
   )
 }
 
@@ -284,7 +320,7 @@ function TestStep({ onNext }: { onNext: () => void }) {
 
   return (
     <>
-      <Title sub="Run a quick test, or just pay for something with Apple Pay. It shows up here the moment Huddle gets it.">
+      <Title sub="Send Huddle a test from the automation, or just pay for something with Apple Pay. It shows up here the moment Huddle gets it.">
         Check it&apos;s working
       </Title>
 
@@ -307,17 +343,17 @@ function TestStep({ onNext }: { onNext: () => void }) {
               <div className="text-section font-extrabold" style={{ color: 'var(--ink)' }}>Waiting for a payment…</div>
               <div className="text-body font-medium mt-1" style={{ color: 'var(--ink-2)' }}>Keep this screen open. Nothing has arrived yet.</div>
             </div>
-            <a
-              href={`shortcuts://run-shortcut?name=${encodeURIComponent(APPLE_PAY_SHORTCUT_NAME)}`}
-              className="mt-1 h-12 px-5 rounded-[14px] flex items-center gap-2 text-body font-extrabold"
-              style={{ background: 'var(--inverse)', color: 'var(--on-inverse)' }}
-            >
-              <Lightning size={16} weight="fill" /> Run a test now
-            </a>
-            <div className="text-meta font-semibold" style={{ color: 'var(--muted)' }}>Opens Shortcuts for a second and sends an AED 0.00 test. It won&apos;t count toward your budget.</div>
           </>
         )}
       </div>
+
+      {!received && (
+        <NumberedSteps steps={[
+          <>In Shortcuts, open your new automation from the <strong>Automation</strong> tab.</>,
+          <>Tap the <strong>▶</strong> play button at the bottom right. It sends an AED 0.00 test that won&apos;t count toward your budget.<br /><Chip>▶</Chip></>,
+          <>Come back here. If Shortcuts shows <code>{'{"result":"test"}'}</code>, it worked and this screen ticks over.</>,
+        ]} />
+      )}
 
       <details className="rounded-[18px] px-4" style={card}>
         <summary className="list-none cursor-pointer flex items-center justify-between min-h-[52px] text-body font-extrabold" style={{ color: 'var(--ink)' }}>
@@ -325,10 +361,12 @@ function TestStep({ onNext }: { onNext: () => void }) {
           <CaretDown size={16} weight="bold" style={{ color: 'var(--icon-subtle)' }} aria-hidden="true" />
         </summary>
         <ul className="list-disc pl-5 pb-4 flex flex-col gap-2 text-body font-semibold leading-relaxed" style={{ color: 'var(--ink-2)' }}>
-          <li>The automation is set to Run Immediately, not Ask Before Running.</li>
-          <li>You ticked the card you paid with.</li>
-          <li>Your key was pasted in full, with no spaces. Go back a step to copy it again.</li>
-          <li>Your iPhone had a connection when you paid.</li>
+          <li><strong>unknown_key</strong> or <strong>missing_key</strong>: the Authorization header should be <strong>Bearer</strong>, one space, then your key. If you made a new key since, paste that one.</li>
+          <li><strong>bad_body</strong>: set Request Body to <strong>JSON</strong>, not Form.</li>
+          <li><strong>bad_amount</strong>: the <strong>amount</strong> field should be Shortcut Input › Amount.</li>
+          <li><strong>paused</strong>: auto-log is paused in its settings.</li>
+          <li>The Method is <strong>POST</strong> and the field names are all lowercase.</li>
+          <li>For real payments: the automation is set to Run Immediately, and you ticked the card you paid with.</li>
         </ul>
       </details>
 
@@ -336,7 +374,10 @@ function TestStep({ onNext }: { onNext: () => void }) {
         {received ? (
           <button type="button" onClick={onNext} className={primaryButton} style={primaryStyle}>Finish</button>
         ) : (
-          <Link href="/dashboard" className={secondaryButton} style={{ color: 'var(--ink-2)' }}>I&apos;ll test it later</Link>
+          <>
+            <a href="shortcuts://" className={secondaryButton} style={secondaryStyle}>Open Shortcuts <ArrowSquareOut size={18} weight="bold" /></a>
+            <Link href="/dashboard" className={secondaryButton} style={{ color: 'var(--ink-2)' }}>I&apos;ll test it later</Link>
+          </>
         )}
       </div>
     </>

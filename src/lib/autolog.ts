@@ -1,4 +1,4 @@
-// Parsing for what the "Log to Huddle" shortcut sends. Shortcuts formats the
+// Parsing for what the Apple Pay Shortcuts automation sends. Shortcuts formats the
 // Transaction amount with the device's locale, so it may arrive as a number,
 // "42.50", "AED 42.50", "AED42.50", "$42.50", "42,50 €", "1,234.50" or
 // "1 234,50".

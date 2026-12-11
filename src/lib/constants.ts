@@ -22,9 +22,6 @@ export const MONTHS = [
 
 export const CURRENCY = 'AED'
 
-// iCloud link to the shared "Log to Huddle" shortcut used by Apple Pay auto-log.
-// null until the shortcut is published; setup then says the link isn't ready.
-export const APPLE_PAY_SHORTCUT_URL: string | null = null
-
-// The name the shortcut is saved under; setup runs it by name for the test.
-export const APPLE_PAY_SHORTCUT_NAME = 'Log to Huddle'
+// Where the Apple Pay auto-log automation in Shortcuts sends each payment.
+// Setup shows it with the site's own origin in front.
+export const AUTOLOG_PATH = '/api/autolog'

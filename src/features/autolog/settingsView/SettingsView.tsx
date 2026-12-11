@@ -142,8 +142,8 @@ export default function SettingsView() {
         </div>
         <p className="text-meta font-semibold leading-relaxed" style={{ color: 'var(--muted)' }}>
           {newKey
-            ? 'Your old key has stopped working. Paste this one into Log to Huddle in Shortcuts. It won’t be shown again.'
-            : 'Replacing the key stops the old one at once. You then paste the new key into Log to Huddle in Shortcuts.'}
+            ? 'Your old key has stopped working. In Shortcuts, open your Huddle automation, tap the Authorization header and paste this after “Bearer ”. It won’t be shown again.'
+            : 'Replacing the key stops the old one at once. You then paste the new key into the Authorization header of your Huddle automation in Shortcuts.'}
         </p>
       </section>
 

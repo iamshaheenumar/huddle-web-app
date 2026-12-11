@@ -1,7 +1,8 @@
 import { createClient } from '@supabase/supabase-js'
 import { parseAmount, parsePaidAt, text, UNKNOWN_CURRENCY } from '@/lib/autolog'
 
-// Receives each Apple Pay payment from the "Log to Huddle" shortcut. There is
+// Receives each Apple Pay payment from the Shortcuts automation that setup
+// (src/features/autolog/setupFlow) walks people through. There is
 // no Supabase session: the bearer key is the credential, and autolog_ingest()
 // (supabase/schema.sql) checks it, the feature flag and the pause switch.
 // Body: { amount, currency?, merchant?, card?, date? }. Amount 0 is the setup test.
