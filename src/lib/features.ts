@@ -3,6 +3,7 @@
 // supabase/schema.sql). Flags are switched on /admin/flags.
 export const FEATURES = {
   applePayAutolog: 'apple_pay_autolog',
+  debts: 'debts',
 } as const
 
 export type FeatureKey = (typeof FEATURES)[keyof typeof FEATURES]

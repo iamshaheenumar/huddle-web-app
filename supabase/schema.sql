@@ -1535,3 +1535,244 @@ grant execute on function public.autolog_undo(uuid) to authenticated;
 -- The shortcut has no Supabase session: the key is its credential.
 revoke execute on function public.autolog_ingest(text, numeric, text, text, text, timestamptz) from public;
 grant execute on function public.autolog_ingest(text, numeric, text, text, text, timestamptz) to anon, authenticated;
+
+-- ============================================================
+-- Debts (behind the debts flag)
+-- What a group owes: a car loan paid by EMI, a credit card or a loan from
+-- family paid by hand. A debt stores only what was left to pay when it was
+-- added; what's left now is always worked out from what happened since
+-- (debt_balances() below), so deleting a payment in History puts it back on
+-- the debt and the balance can't drift.
+--   Payments that are spending are ordinary expenses tagged with debt_id, so
+--   budgets, History and totals need no changes. An EMI is a recurring rule
+--   tagged with debt_id.
+--   Everything else is a debt_entries row: charges (interest, fees, borrowed
+--   more), corrections to match the lender, and payments on a debt kept
+--   outside the budget.
+-- ============================================================
+
+insert into public.feature_flags (key, description) values
+  ('debts', 'Track loans and other debts, paid by EMI or by hand')
+on conflict (key) do nothing;
+
+create table if not exists public.debts (
+  id uuid primary key default gen_random_uuid(),
+  group_id uuid references public.groups(id) on delete cascade not null,
+  name text not null check (btrim(name) <> ''),
+  lender text,
+  -- Sets the icon and form defaults only; every type works the same way.
+  type text not null default 'loan' check (type in ('loan', 'credit_card', 'personal', 'other')),
+  -- Left to pay on the day it was added to Huddle.
+  opening_balance numeric(12,2) not null check (opening_balance > 0),
+  -- The full amount, for "% paid". Optional.
+  original_amount numeric(12,2) check (original_amount is null or original_amount > 0),
+  -- false: payments lower the balance but stay out of budgets, as debt_entries
+  -- 'payment' rows (a credit card whose purchases are already logged).
+  counts_as_spending boolean not null default true,
+  -- What its payments are filed under.
+  category_id uuid references public.categories(id) on delete set null,
+  created_by uuid references public.profiles(id) on delete set null default auth.uid(),
+  created_at timestamptz default now() not null,
+  updated_at timestamptz default now() not null,
+  -- Lets debt_entries check it is in its debt's group.
+  unique (id, group_id)
+);
+
+create index if not exists debts_group_idx on public.debts (group_id);
+
+create table if not exists public.debt_entries (
+  id uuid primary key default gen_random_uuid(),
+  debt_id uuid not null,
+  group_id uuid references public.groups(id) on delete cascade not null,
+  -- charge: owed more. payment: paid, on a debt outside the budget.
+  -- correction: the signed difference that makes the balance match the lender.
+  type text not null check (type in ('charge', 'payment', 'correction')),
+  amount numeric(12,2) not null,
+  entry_date date not null,
+  paid_by uuid references public.profiles(id),
+  note text,
+  created_by uuid references public.profiles(id) on delete set null default auth.uid(),
+  created_at timestamptz default now() not null,
+  foreign key (debt_id, group_id) references public.debts (id, group_id) on delete cascade,
+  check (case when type = 'correction' then amount <> 0 else amount > 0 end),
+  check (type <> 'payment' or paid_by is not null)
+);
+
+create index if not exists debt_entries_debt_idx on public.debt_entries (debt_id);
+
+-- Payments that are spending. They stay in History when their debt is deleted.
+alter table public.expenses add column if not exists debt_id uuid references public.debts(id) on delete set null;
+create index if not exists expenses_debt_idx on public.expenses (debt_id) where debt_id is not null;
+alter table public.expenses drop constraint if exists expenses_debt_kind;
+alter table public.expenses add constraint expenses_debt_kind check (debt_id is null or kind = 'expense');
+
+-- A debt's EMI. One per debt; the rule keeps running if its debt is deleted.
+alter table public.recurring_expenses add column if not exists debt_id uuid references public.debts(id) on delete set null;
+create unique index if not exists recurring_expenses_debt_key on public.recurring_expenses (debt_id) where debt_id is not null;
+alter table public.recurring_expenses drop constraint if exists recurring_expenses_debt_kind;
+alter table public.recurring_expenses add constraint recurring_expenses_debt_kind check (debt_id is null or kind = 'expense');
+
+-- An expense or rule may only point at a debt of its own group. security
+-- invoker, so RLS on debts also hides other groups' debts from the check.
+create or replace function public.check_debt_group()
+returns trigger
+language plpgsql
+security invoker
+set search_path = public
+as $$
+begin
+  if not exists (select 1 from public.debts d where d.id = new.debt_id and d.group_id = new.group_id) then
+    raise exception 'That debt is not in this group' using errcode = '23503';
+  end if;
+  return new;
+end;
+$$;
+
+drop trigger if exists expenses_debt_group on public.expenses;
+create trigger expenses_debt_group
+  before insert or update of debt_id, group_id on public.expenses
+  for each row when (new.debt_id is not null)
+  execute function public.check_debt_group();
+
+drop trigger if exists recurring_expenses_debt_group on public.recurring_expenses;
+create trigger recurring_expenses_debt_group
+  before insert or update of debt_id, group_id on public.recurring_expenses
+  for each row when (new.debt_id is not null)
+  execute function public.check_debt_group();
+
+alter table public.debts enable row level security;
+alter table public.debt_entries enable row level security;
+
+-- Debts: any member can see, add, edit and delete them, like recurring payments.
+drop policy if exists "debts_select" on public.debts;
+create policy "debts_select" on public.debts for select using (
+  group_id in (select public.user_group_ids())
+);
+drop policy if exists "debts_insert" on public.debts;
+create policy "debts_insert" on public.debts for insert with check (
+  group_id in (select public.user_group_ids())
+);
+drop policy if exists "debts_update" on public.debts;
+create policy "debts_update" on public.debts for update
+  using (group_id in (select public.user_group_ids()))
+  with check (group_id in (select public.user_group_ids()));
+drop policy if exists "debts_delete" on public.debts;
+create policy "debts_delete" on public.debts for delete using (
+  group_id in (select public.user_group_ids())
+);
+
+-- Entries are never edited, only added and deleted, like expenses.
+drop policy if exists "debt_entries_select" on public.debt_entries;
+create policy "debt_entries_select" on public.debt_entries for select using (
+  group_id in (select public.user_group_ids())
+);
+drop policy if exists "debt_entries_insert" on public.debt_entries;
+create policy "debt_entries_insert" on public.debt_entries for insert with check (
+  group_id in (select public.user_group_ids())
+  and (paid_by is null or exists (
+    select 1 from public.group_members gm
+    where gm.group_id = debt_entries.group_id and gm.user_id = debt_entries.paid_by
+  ))
+);
+drop policy if exists "debt_entries_delete" on public.debt_entries;
+create policy "debt_entries_delete" on public.debt_entries for delete using (
+  group_id in (select public.user_group_ids())
+);
+
+-- What's left on each of a group's debts:
+--   opening_balance + charges + corrections − payments
+-- where payments are the debt's expenses plus its 'payment' entries. A debt is
+-- paid off once left_to_pay is 0 or less. security invoker: RLS limits it to
+-- the caller's groups.
+create or replace function public.debt_balances(p_group_id uuid)
+returns table (
+  debt_id uuid,
+  paid numeric,
+  charged numeric,
+  corrected numeric,
+  left_to_pay numeric,
+  last_payment_on date
+)
+language sql
+stable
+security invoker
+set search_path = public
+as $$
+  select
+    d.id,
+    coalesce(x.paid, 0) + coalesce(n.paid, 0),
+    coalesce(n.charged, 0),
+    coalesce(n.corrected, 0),
+    d.opening_balance + coalesce(n.charged, 0) + coalesce(n.corrected, 0) - coalesce(x.paid, 0) - coalesce(n.paid, 0),
+    -- greatest() skips nulls.
+    greatest(x.last_on, n.last_on)
+  from public.debts d
+  left join lateral (
+    select sum(e.amount) as paid, max(e.expense_date) as last_on
+      from public.expenses e
+     where e.debt_id = d.id and e.group_id = d.group_id
+  ) x on true
+  left join lateral (
+    select
+      sum(t.amount) filter (where t.type = 'payment') as paid,
+      sum(t.amount) filter (where t.type = 'charge') as charged,
+      sum(t.amount) filter (where t.type = 'correction') as corrected,
+      max(t.entry_date) filter (where t.type = 'payment') as last_on
+    from public.debt_entries t
+    where t.debt_id = d.id
+  ) n on true
+  where d.group_id = p_group_id
+$$;
+
+revoke execute on function public.debt_balances(uuid) from public, anon;
+grant execute on function public.debt_balances(uuid) to authenticated;
+
+-- Creates a debt. Its payments go under the category picked, or else the
+-- group's "Loans & EMIs", which the first debt creates. Ids come from the
+-- device, so a retried call is a no-op. Returns the debt's category id.
+-- security invoker: RLS decides whether the caller may write.
+-- p_debt: { id, group_id, name, lender, type, opening_balance, original_amount,
+--           counts_as_spending, category_id }
+create or replace function public.create_debt(p_debt jsonb)
+returns uuid
+language plpgsql
+security invoker
+set search_path = public
+as $$
+declare
+  v_id uuid := (p_debt->>'id')::uuid;
+  v_group uuid := (p_debt->>'group_id')::uuid;
+  v_category uuid := (p_debt->>'category_id')::uuid;
+begin
+  if v_category is null then
+    select c.id into v_category from public.categories c
+     where c.group_id = v_group and lower(c.name) = lower('Loans & EMIs');
+    if v_category is null then
+      insert into public.categories (name, icon, color, bg_color, is_default, group_id)
+      values ('Loans & EMIs', 'Bank', '#E5A020', '#FCF3E0', false, v_group)
+      on conflict (group_id, (lower(name))) where group_id is not null do nothing
+      returning id into v_category;
+      -- Another device made it first.
+      if v_category is null then
+        select c.id into v_category from public.categories c
+         where c.group_id = v_group and lower(c.name) = lower('Loans & EMIs');
+      end if;
+    end if;
+  end if;
+
+  insert into public.debts (
+    id, group_id, name, lender, type, opening_balance, original_amount, counts_as_spending, category_id
+  ) values (
+    v_id, v_group, btrim(p_debt->>'name'), nullif(btrim(p_debt->>'lender'), ''),
+    coalesce(p_debt->>'type', 'loan'), (p_debt->>'opening_balance')::numeric,
+    (p_debt->>'original_amount')::numeric, coalesce((p_debt->>'counts_as_spending')::boolean, true), v_category
+  )
+  on conflict (id) do nothing;
+
+  -- On a retry, the category the first attempt saved.
+  return (select d.category_id from public.debts d where d.id = v_id);
+end;
+$$;
+
+revoke execute on function public.create_debt(jsonb) from public, anon;
+grant execute on function public.create_debt(jsonb) to authenticated;

@@ -30,6 +30,7 @@ import {
   Book,
   Briefcase,
   PiggyBank,
+  Bank,
   HandHeart,
   Palette,
   Question,
@@ -67,6 +68,7 @@ const ICON_MAP: Record<string, React.ComponentType<{ size: number; weight: 'fill
   Book,
   Briefcase,
   PiggyBank,
+  Bank,
   HandHeart,
   Palette,
 }
