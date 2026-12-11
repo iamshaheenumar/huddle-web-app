@@ -5,6 +5,7 @@ import { createClient } from '@/lib/supabase/client'
 import { useInvalidateAppData } from '@/lib/query/invalidate'
 import { FEATURES } from '@/lib/features'
 import { useAppContext, useFeature } from '@/features/common/queries'
+import type { Category } from '@/types'
 
 export type AutologMode = 'auto' | 'ask'
 
@@ -20,6 +21,7 @@ export type AutologConnection = {
 
 export type InboxItem = {
   id: string
+  group_id: string
   merchant: string
   amount: number
   currency: string
@@ -73,7 +75,7 @@ export function useAutologInbox() {
     queryFn: async (): Promise<InboxItem[]> => {
       const { data, error } = await createClient()
         .from('autolog_inbox')
-        .select('id, merchant, amount, currency, card, paid_at, status, category_id')
+        .select('id, group_id, merchant, amount, currency, card, paid_at, status, category_id')
         .eq('user_id', user!.id)
         .eq('status', 'pending')
         .order('paid_at', { ascending: false })
@@ -123,9 +125,27 @@ export const useUpdateAutologSettings = () =>
 
 export const useDisconnectAutolog = () => useAutologMutation(() => rpc('autolog_disconnect'))
 
+// amount: what a payment in another currency came to in AED.
 export const useReviewInboxItem = () =>
-  useAutologMutation((v: { id: string; categoryId: string; remember: boolean }) =>
-    rpc<string>('autolog_review', { p_inbox_id: v.id, p_category_id: v.categoryId, p_remember: v.remember }))
+  useAutologMutation((v: { id: string; categoryId: string; remember: boolean; amount?: number }) =>
+    rpc<string>('autolog_review', { p_inbox_id: v.id, p_category_id: v.categoryId, p_remember: v.remember, p_amount: v.amount ?? null }))
+
+// Categories of the group a payment goes to, which may not be the active one.
+export function useGroupCategories(groupId: string | undefined) {
+  return useQuery({
+    queryKey: ['categories', groupId],
+    queryFn: async (): Promise<Category[]> => {
+      const { data, error } = await createClient()
+        .from('categories')
+        .select('*')
+        .or(`group_id.is.null,group_id.eq.${groupId}`)
+        .order('name')
+      if (error) throw error
+      return (data as unknown as Category[]) ?? []
+    },
+    enabled: !!groupId,
+  })
+}
 
 export const useDismissInboxItem = () => useAutologMutation((id: string) => rpc('autolog_dismiss', { p_inbox_id: id }))
 
