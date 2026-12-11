@@ -581,14 +581,15 @@ create policy "recurring_expenses_delete" on public.recurring_expenses for delet
   group_id in (select public.user_group_ids())
 );
 
--- "Today" for recurring payments: the UTC date, the same basis the app uses for
--- an expense's default date (todayDate() in src/features/dashboard/dates.ts).
+-- "Today" for recurring payments: the date in the UAE, the app's home zone.
+-- Note: todayDate() in src/features/dashboard/dates.ts is still the UTC date,
+-- so the two differ between midnight and 4am UAE time.
 create or replace function public.recurring_today()
 returns date
 language sql
 stable
 as $$
-  select (now() at time zone 'utc')::date
+  select (now() at time zone 'Asia/Dubai')::date
 $$;
 
 -- The n-th date (0-based) of a series. Mirrored by occurrence() in src/lib/recurring.ts.
