@@ -7,6 +7,9 @@
 -- Ignore the error when pg_cron or the job isn't there.
 do $$ begin perform cron.unschedule('process-recurring-expenses'); exception when others then null; end $$;
 
+-- Auto-log keys live in Vault, which dropping the table doesn't clear.
+do $$ begin delete from vault.secrets where id in (select key_secret_id from public.autolog_connections); exception when others then null; end $$;
+
 drop table if exists
   public.autolog_inbox,
   public.merchant_rules,
@@ -50,6 +53,8 @@ drop function if exists public.autolog_ingest(text, numeric, text, text, text, t
 drop function if exists public.autolog_disconnect();
 drop function if exists public.autolog_update_settings(text, boolean, uuid);
 drop function if exists public.autolog_create_key(uuid);
+drop function if exists public.autolog_reveal_key();
+drop function if exists public.autolog_forget_key_secret();
 drop function if exists public.autolog_merchant_key(text);
 drop function if exists public.admin_set_user_flag(uuid, text, boolean);
 drop function if exists public.admin_find_users(text);

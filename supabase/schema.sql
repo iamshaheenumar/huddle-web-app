@@ -1194,6 +1194,11 @@ create table if not exists public.autolog_inbox (
   created_at timestamptz default now() not null
 );
 
+-- The key itself, encrypted in Supabase Vault, so its owner can copy it again
+-- (autolog_reveal_key). key_hash is still what autolog_ingest() looks keys up by.
+-- Null for keys made before keys were kept: those can only be replaced.
+alter table public.autolog_connections add column if not exists key_secret_id uuid;
+
 create index if not exists autolog_inbox_pending_idx on public.autolog_inbox (user_id, paid_at desc) where status = 'pending';
 
 alter table public.autolog_connections enable row level security;
@@ -1220,8 +1225,8 @@ as $$
   select lower(regexp_replace(trim(coalesce(p_merchant, '')), '\s+', ' ', 'g'))
 $$;
 
--- Makes (or replaces) the signed-in user's key and returns it. The only time
--- the key is readable: it isn't stored, only its hash.
+-- Makes (or replaces) the signed-in user's key and returns it. The key is
+-- kept only encrypted in Vault, for autolog_reveal_key(); lookups use its hash.
 create or replace function public.autolog_create_key(p_group_id uuid)
 returns text
 language plpgsql
@@ -1230,6 +1235,7 @@ set search_path = public
 as $$
 declare
   v_key text := 'hk_' || encode(extensions.gen_random_bytes(16), 'hex');
+  v_secret uuid;
 begin
   if auth.uid() is null or not public.has_feature(auth.uid(), 'apple_pay_autolog') then
     raise exception 'Not available' using errcode = '42501';
@@ -1238,18 +1244,74 @@ begin
     raise exception 'Not a member of that group' using errcode = '42501';
   end if;
 
-  insert into public.autolog_connections (user_id, group_id, key_hash, key_last4)
-  values (auth.uid(), p_group_id, extensions.digest(v_key, 'sha256'), right(v_key, 4))
+  -- Reuse this user's Vault entry when there is one, so replacing a key
+  -- overwrites the old one instead of leaving it behind.
+  select key_secret_id into v_secret from public.autolog_connections where user_id = auth.uid() for update;
+  if v_secret is not null and exists (select 1 from vault.secrets where id = v_secret) then
+    perform vault.update_secret(v_secret, v_key);
+  else
+    v_secret := vault.create_secret(v_key, null, 'Huddle Apple Pay auto-log key');
+  end if;
+
+  insert into public.autolog_connections (user_id, group_id, key_hash, key_last4, key_secret_id)
+  values (auth.uid(), p_group_id, extensions.digest(v_key, 'sha256'), right(v_key, 4), v_secret)
   on conflict (user_id) do update
     set group_id = excluded.group_id,
         key_hash = excluded.key_hash,
         key_last4 = excluded.key_last4,
+        key_secret_id = excluded.key_secret_id,
         paused = false,
         created_at = now();
 
   return v_key;
 end;
 $$;
+
+-- The signed-in user's current key, so setup and settings can show it again.
+-- Null when there's no connection, or the key was made before keys were kept.
+create or replace function public.autolog_reveal_key()
+returns text
+language plpgsql
+stable
+security definer
+set search_path = public
+as $$
+declare
+  v_key text;
+begin
+  if auth.uid() is null or not public.has_feature(auth.uid(), 'apple_pay_autolog') then
+    raise exception 'Not available' using errcode = '42501';
+  end if;
+  select s.decrypted_secret into v_key
+    from public.autolog_connections c
+    join vault.decrypted_secrets s on s.id = c.key_secret_id
+   where c.user_id = auth.uid()
+     -- Only the key that actually works: never a stale copy.
+     and c.key_hash = extensions.digest(s.decrypted_secret, 'sha256');
+  return v_key;
+end;
+$$;
+
+-- Removes a connection's Vault entry when the connection goes (disconnect,
+-- account deletion) or points at a different entry.
+create or replace function public.autolog_forget_key_secret()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  if old.key_secret_id is not null and (tg_op = 'DELETE' or new.key_secret_id is distinct from old.key_secret_id) then
+    delete from vault.secrets where id = old.key_secret_id;
+  end if;
+  return null;
+end;
+$$;
+
+drop trigger if exists autolog_connections_forget_key on public.autolog_connections;
+create trigger autolog_connections_forget_key
+  after update of key_secret_id or delete on public.autolog_connections
+  for each row execute function public.autolog_forget_key_secret();
 
 -- Null arguments leave that setting as it is.
 create or replace function public.autolog_update_settings(p_mode text default null, p_paused boolean default null, p_group_id uuid default null)
@@ -1272,7 +1334,8 @@ begin
 end;
 $$;
 
--- Forgets the key; payments still in To review stay there.
+-- Forgets the key (its Vault entry goes too, by trigger); payments still in
+-- To review stay there.
 create or replace function public.autolog_disconnect()
 returns void
 language sql
@@ -1455,12 +1518,15 @@ end;
 $$;
 
 revoke execute on function public.autolog_create_key(uuid) from public, anon;
+revoke execute on function public.autolog_reveal_key() from public, anon;
+revoke execute on function public.autolog_forget_key_secret() from public, anon, authenticated;
 revoke execute on function public.autolog_update_settings(text, boolean, uuid) from public, anon;
 revoke execute on function public.autolog_disconnect() from public, anon;
 revoke execute on function public.autolog_review(uuid, uuid, boolean, numeric) from public, anon;
 revoke execute on function public.autolog_dismiss(uuid) from public, anon;
 revoke execute on function public.autolog_undo(uuid) from public, anon;
 grant execute on function public.autolog_create_key(uuid) to authenticated;
+grant execute on function public.autolog_reveal_key() to authenticated;
 grant execute on function public.autolog_update_settings(text, boolean, uuid) to authenticated;
 grant execute on function public.autolog_disconnect() to authenticated;
 grant execute on function public.autolog_review(uuid, uuid, boolean, numeric) to authenticated;

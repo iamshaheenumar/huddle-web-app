@@ -38,7 +38,7 @@ export type MerchantRule = {
   categories: { name: string } | null
 }
 
-// Apple Pay auto-log only works on an iPhone: the Shortcuts Transaction
+// Apple Pay auto-log only works on an iPhone: the Shortcuts Wallet
 // automation that sends payments doesn't exist anywhere else.
 export const isIPhone = () => typeof navigator !== 'undefined' && /iPhone/.test(navigator.userAgent)
 
@@ -115,9 +115,15 @@ async function rpc<R>(name: string, args?: Record<string, unknown>): Promise<R> 
   return data as R
 }
 
-// Returns the new key. It can't be read again later, only replaced.
+// Returns the new key. It can be shown again later with useRevealAutologKey.
 export const useCreateAutologKey = () =>
   useAutologMutation((groupId: string) => rpc<string>('autolog_create_key', { p_group_id: groupId }))
+
+// Reads the current key back so it can be copied again. The result stays in
+// component state only, never the persisted query cache. null means the key
+// was made before Huddle kept keys, so it can only be replaced.
+export const useRevealAutologKey = () =>
+  useMutation({ mutationFn: () => rpc<string | null>('autolog_reveal_key') })
 
 export const useUpdateAutologSettings = () =>
   useAutologMutation((s: { mode?: AutologMode; paused?: boolean }) =>

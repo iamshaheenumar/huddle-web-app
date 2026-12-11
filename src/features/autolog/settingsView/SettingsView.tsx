@@ -8,7 +8,7 @@ import Toggle from '@/features/common/Toggle'
 import ConfirmSheet from '@/features/common/ConfirmSheet'
 import { useGroups } from '@/features/common/queries'
 import {
-  useAutologConnection, useCreateAutologKey, useDeleteMerchantRule, useDisconnectAutolog, useMerchantRules,
+  useAutologConnection, useCreateAutologKey, useDeleteMerchantRule, useRevealAutologKey, useDisconnectAutolog, useMerchantRules,
   useUpdateAutologSettings, type AutologMode,
 } from '../queries'
 import { BackButton, card, primaryButton, primaryStyle } from '../autologUi/AutologUi'
@@ -22,9 +22,13 @@ export default function SettingsView() {
   const { data: rules } = useMerchantRules(connection?.group_id)
   const update = useUpdateAutologSettings()
   const replaceKey = useCreateAutologKey()
+  const reveal = useRevealAutologKey()
   const disconnect = useDisconnectAutolog()
   const deleteRule = useDeleteMerchantRule()
-  const [newKey, setNewKey] = useState<string | null>(null)
+  // The key on screen: shown again on request, or just replaced.
+  const [shownKey, setShownKey] = useState<string | null>(null)
+  const [replaced, setReplaced] = useState(false)
+  const [oldKey, setOldKey] = useState(false)
   const [copied, setCopied] = useState(false)
   const [confirmOff, setConfirmOff] = useState(false)
 
@@ -42,11 +46,11 @@ export default function SettingsView() {
 
   const groupName = groups?.find(g => g.id === connection.group_id)?.name
   const last = connection.last_received_at ? timeAgo(connection.last_received_at) : null
-  const error = update.error ?? replaceKey.error ?? deleteRule.error
+  const error = update.error ?? replaceKey.error ?? reveal.error ?? deleteRule.error
 
   async function copyKey() {
-    if (!newKey) return
-    await navigator.clipboard.writeText(newKey).then(() => setCopied(true), () => setCopied(false))
+    if (!shownKey) return
+    await navigator.clipboard.writeText(shownKey).then(() => setCopied(true), () => setCopied(false))
   }
 
   return (
@@ -125,26 +129,38 @@ export default function SettingsView() {
         <h2 id="keyHead" className={sectionTitle} style={{ color: 'var(--ink-2)' }}>Private key</h2>
         <div className="flex items-center gap-2">
           <code className="flex-1 min-w-0 break-all text-body font-semibold" style={{ color: 'var(--ink)' }}>
-            {newKey ?? `hk_••••${connection.key_last4}`}
+            {shownKey ?? `hk_••••${connection.key_last4}`}
           </code>
-          {newKey ? (
+          {shownKey ? (
             <button type="button" onClick={copyKey} className="h-11 px-3 rounded-[12px] flex items-center gap-1.5 text-body font-extrabold"
               style={copied ? { background: 'var(--income-soft)', color: 'var(--income-text)' } : { border: '1px solid var(--line)', color: 'var(--ink)' }}>
               {copied ? <Check size={15} weight="bold" /> : <Copy size={15} />}{copied ? 'Copied' : 'Copy'}
             </button>
-          ) : (
-            <button type="button" disabled={replaceKey.isPending}
-              onClick={() => replaceKey.mutate(connection.group_id, { onSuccess: k => { setNewKey(k); setCopied(false) } })}
+          ) : !oldKey && (
+            <button type="button" disabled={reveal.isPending}
+              onClick={() => reveal.mutate(undefined, { onSuccess: k => { setCopied(false); if (k) setShownKey(k); else setOldKey(true) } })}
               className="h-11 px-3 rounded-[12px] text-body font-extrabold disabled:opacity-50" style={{ border: '1px solid var(--line)', color: 'var(--ink)' }}>
-              {replaceKey.isPending ? 'Replacing…' : 'Replace'}
+              {reveal.isPending ? 'Showing…' : 'Show'}
             </button>
           )}
         </div>
         <p className="text-meta font-semibold leading-relaxed" style={{ color: 'var(--muted)' }}>
-          {newKey
-            ? 'Your old key has stopped working. Paste this one into Log to Huddle in Shortcuts. It won’t be shown again.'
-            : 'Replacing the key stops the old one at once. You then paste the new key into Log to Huddle in Shortcuts.'}
+          {replaced
+            ? 'Your old key has stopped working. In Shortcuts, open your Huddle automation, tap the Authorization header and paste this after “Bearer ”.'
+            : oldKey
+              ? 'This key was made before Huddle could show keys again. Replace it to get one you can copy, then paste it into the Authorization header of your Huddle automation.'
+              : 'Your automation in Shortcuts sends this key with each payment. Keep it to yourself: anyone with it can add expenses to your group.'}
         </p>
+        <button type="button" disabled={replaceKey.isPending}
+          onClick={() => replaceKey.mutate(connection.group_id, { onSuccess: k => { setShownKey(k); setReplaced(true); setOldKey(false); setCopied(false) } })}
+          className="self-start h-10 text-body font-extrabold disabled:opacity-50" style={{ color: oldKey ? 'var(--primary-text)' : 'var(--danger-text)' }}>
+          {replaceKey.isPending ? 'Replacing…' : 'Replace key'}
+        </button>
+        {!replaced && !oldKey && (
+          <p className="text-meta font-semibold leading-relaxed -mt-1.5" style={{ color: 'var(--muted)' }}>
+            Replacing stops the current key at once. Only do it if you think someone else has it.
+          </p>
+        )}
       </section>
 
       <Link href="/automations/apple-pay" className="flex items-center justify-between min-h-[52px] px-4 rounded-[18px] text-row font-extrabold" style={{ ...card, color: 'var(--ink)' }}>
