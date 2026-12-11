@@ -1369,8 +1369,10 @@ end;
 $$;
 
 -- Logs a To review payment as an expense; p_remember files that shop under
--- the category from now on. Returns the new expense id.
-create or replace function public.autolog_review(p_inbox_id uuid, p_category_id uuid, p_remember boolean default true)
+-- the category from now on. A payment in another currency needs p_amount, what
+-- it came to in AED, since expenses have no currency. Returns the new expense id.
+drop function if exists public.autolog_review(uuid, uuid, boolean);
+create or replace function public.autolog_review(p_inbox_id uuid, p_category_id uuid, p_remember boolean default true, p_amount numeric default null)
 returns uuid
 language plpgsql
 security definer
@@ -1379,12 +1381,17 @@ as $$
 declare
   r public.autolog_inbox%rowtype;
   v_expense uuid;
+  v_amount numeric(12,2);
 begin
   select * into r from public.autolog_inbox
    where id = p_inbox_id and user_id = auth.uid() and status = 'pending'
    for update;
   if not found then
     raise exception 'Nothing to review' using errcode = 'P0002';
+  end if;
+  v_amount := case when r.currency = 'AED' then r.amount else round(p_amount, 2) end;
+  if v_amount is null or v_amount <= 0 or v_amount > 1000000 then
+    raise exception 'Enter the amount in AED' using errcode = '22023';
   end if;
   if not exists (select 1 from public.group_members where group_id = r.group_id and user_id = auth.uid()) then
     raise exception 'Not a member of that group' using errcode = '42501';
@@ -1396,7 +1403,7 @@ begin
   end if;
 
   insert into public.expenses (group_id, kind, category_id, paid_by, amount, note, expense_date, created_at, source, dedupe_key)
-  values (r.group_id, 'expense', p_category_id, r.user_id, r.amount, r.merchant,
+  values (r.group_id, 'expense', p_category_id, r.user_id, v_amount, r.merchant,
           (r.paid_at at time zone 'Asia/Dubai')::date, r.paid_at, 'apple_pay', r.dedupe_key)
   returning id into v_expense;
 
@@ -1450,13 +1457,13 @@ $$;
 revoke execute on function public.autolog_create_key(uuid) from public, anon;
 revoke execute on function public.autolog_update_settings(text, boolean, uuid) from public, anon;
 revoke execute on function public.autolog_disconnect() from public, anon;
-revoke execute on function public.autolog_review(uuid, uuid, boolean) from public, anon;
+revoke execute on function public.autolog_review(uuid, uuid, boolean, numeric) from public, anon;
 revoke execute on function public.autolog_dismiss(uuid) from public, anon;
 revoke execute on function public.autolog_undo(uuid) from public, anon;
 grant execute on function public.autolog_create_key(uuid) to authenticated;
 grant execute on function public.autolog_update_settings(text, boolean, uuid) to authenticated;
 grant execute on function public.autolog_disconnect() to authenticated;
-grant execute on function public.autolog_review(uuid, uuid, boolean) to authenticated;
+grant execute on function public.autolog_review(uuid, uuid, boolean, numeric) to authenticated;
 grant execute on function public.autolog_dismiss(uuid) to authenticated;
 grant execute on function public.autolog_undo(uuid) to authenticated;
 -- The shortcut has no Supabase session: the key is its credential.

@@ -2,9 +2,8 @@
 
 import { useState } from 'react'
 import { Check } from '@phosphor-icons/react'
-import { useCategories } from '@/features/common/queries'
 import { CURRENCY } from '@/lib/constants'
-import { useAutologInbox, useDismissInboxItem, useReviewInboxItem, useUndoInboxItem, type InboxItem } from '../queries'
+import { useAutologInbox, useDismissInboxItem, useGroupCategories, useReviewInboxItem, useUndoInboxItem, type InboxItem } from '../queries'
 import { BackButton, card } from '../autologUi/AutologUi'
 
 type Done = { item: InboxItem; text: string }
@@ -68,14 +67,18 @@ export default function ReviewList() {
 }
 
 function ReviewCard({ item, onDone }: { item: InboxItem; onDone: (text: string) => void }) {
-  const { data: categories } = useCategories()
+  const { data: categories } = useGroupCategories(item.group_id)
   const review = useReviewInboxItem()
   const dismiss = useDismissInboxItem()
   const [picked, setPicked] = useState<string | null>(null)
   const [remember, setRemember] = useState(true)
+  const [localAmount, setLocalAmount] = useState('')
   const busy = review.isPending || dismiss.isPending
   const pickedName = categories?.find(c => c.id === picked)?.name
   const foreign = item.currency !== CURRENCY
+  // Expenses are in AED, so a foreign payment needs what it came to on the statement.
+  const aed = foreign ? Number(localAmount.replace(',', '.')) : item.amount
+  const amountOk = Number.isFinite(aed) && aed > 0
 
   return (
     <article className="rounded-[22px] p-4 flex flex-col gap-3.5" style={card} aria-labelledby={`shop-${item.id}`}>
@@ -91,9 +94,17 @@ function ReviewCard({ item, onDone }: { item: InboxItem; onDone: (text: string) 
       </div>
 
       {foreign && (
-        <p className="text-meta font-semibold rounded-[12px] px-3 py-2" style={{ background: 'var(--warning-soft)', color: 'var(--warning)' }}>
-          Paid in {item.currency}. It will be logged as {CURRENCY} {money(item.amount)}; change the amount in History if needed.
-        </p>
+        <label className="flex flex-col gap-1.5 rounded-[12px] px-3 py-2.5 text-meta font-semibold" style={{ background: 'var(--warning-soft)', color: 'var(--warning)' }}>
+          Paid in {item.currency === 'XXX' ? 'another currency' : item.currency}. What did it come to in {CURRENCY}?
+          <input
+            inputMode="decimal"
+            value={localAmount}
+            onChange={e => setLocalAmount(e.target.value)}
+            placeholder={`${CURRENCY} amount`}
+            className="h-11 rounded-[10px] px-3 text-body font-semibold"
+            style={{ background: 'var(--card)', color: 'var(--ink)', border: '1px solid var(--line)' }}
+          />
+        </label>
       )}
 
       <div role="radiogroup" aria-label={`Category for ${item.merchant}`}>
@@ -137,15 +148,15 @@ function ReviewCard({ item, onDone }: { item: InboxItem; onDone: (text: string) 
         </button>
         <button
           type="button"
-          disabled={!picked || busy}
-          onClick={() => picked && review.mutate(
-            { id: item.id, categoryId: picked, remember },
-            { onSuccess: () => onDone(`Logged ${CURRENCY} ${money(item.amount)} at ${item.merchant} under ${pickedName}`) },
+          disabled={!picked || !amountOk || busy}
+          onClick={() => picked && amountOk && review.mutate(
+            { id: item.id, categoryId: picked, remember, amount: foreign ? aed : undefined },
+            { onSuccess: () => onDone(`Logged ${CURRENCY} ${money(aed)} at ${item.merchant} under ${pickedName}`) },
           )}
           className="flex-[2] h-12 rounded-[14px] text-body font-extrabold disabled:cursor-not-allowed"
-          style={picked ? { background: 'var(--primary)', color: '#fff' } : { background: 'var(--disabled)', color: 'var(--disabled-ink)' }}
+          style={picked && amountOk ? { background: 'var(--primary)', color: '#fff' } : { background: 'var(--disabled)', color: 'var(--disabled-ink)' }}
         >
-          {review.isPending ? 'Logging…' : picked ? 'Log it' : 'Pick a category'}
+          {review.isPending ? 'Logging…' : !picked ? 'Pick a category' : amountOk ? 'Log it' : `Enter the ${CURRENCY} amount`}
         </button>
       </div>
       {(review.error ?? dismiss.error) && <ErrorNote message={(review.error ?? dismiss.error)!.message} />}

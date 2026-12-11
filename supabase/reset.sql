@@ -45,6 +45,7 @@ drop function if exists public.recurring_today();
 drop function if exists public.autolog_undo(uuid);
 drop function if exists public.autolog_dismiss(uuid);
 drop function if exists public.autolog_review(uuid, uuid, boolean);
+drop function if exists public.autolog_review(uuid, uuid, boolean, numeric);
 drop function if exists public.autolog_ingest(text, numeric, text, text, text, timestamptz);
 drop function if exists public.autolog_disconnect();
 drop function if exists public.autolog_update_settings(text, boolean, uuid);

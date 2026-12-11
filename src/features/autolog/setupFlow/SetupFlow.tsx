@@ -151,21 +151,28 @@ function Intro({ onStart }: { onStart: () => void }) {
 
 function ShortcutStep({ keyValue, onKey, onNext }: { keyValue: string | null; onKey: (k: string) => void; onNext: () => void }) {
   const { group } = useAppContext()
+  const { data: connection } = useAutologConnection()
   const createKey = useCreateAutologKey()
   const [copied, setCopied] = useState(false)
   const started = useRef(false)
 
+  // Someone already connected is here to reread the steps: making a key would
+  // stop the one their shortcut uses (and move logging to the active group),
+  // so that only happens when they ask for it.
   const make = () => {
     if (!group) return
-    createKey.mutate(group.id, { onSuccess: onKey })
+    // The key belongs to the group payments already go to, if there is one.
+    createKey.mutate(connection?.group_id ?? group.id, { onSuccess: onKey })
   }
-  // One key per visit to setup; going back and forward keeps it.
+  // One key per visit to setup for a new connection; going back and forward keeps it.
   useEffect(() => {
-    if (keyValue || started.current || !group) return
+    if (keyValue || started.current || !group || connection !== null) return
     started.current = true
     make()
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [group, keyValue])
+  }, [group, keyValue, connection])
+
+  const connected = !keyValue && !!connection
 
   async function copy() {
     if (!keyValue) return
@@ -190,9 +197,13 @@ function ShortcutStep({ keyValue, onKey, onNext }: { keyValue: string | null; on
         </div>
         <div className="flex items-center gap-2.5 rounded-[14px] py-1.5 pr-1.5 pl-3.5" style={{ background: 'var(--subtle)' }}>
           <code className="flex-1 min-w-0 break-all text-body font-semibold" style={{ color: 'var(--ink)' }}>
-            {keyValue ?? (createKey.isError ? 'Couldn’t make a key' : 'Making your key…')}
+            {keyValue ?? (connected ? `hk_••••${connection?.key_last4}` : createKey.isError ? 'Couldn’t make a key' : 'Making your key…')}
           </code>
-          {createKey.isError ? (
+          {connected ? (
+            <button type="button" onClick={make} disabled={createKey.isPending} className="h-11 px-3.5 rounded-[12px] text-body font-extrabold disabled:opacity-50" style={secondaryStyle}>
+              {createKey.isPending ? 'Making…' : 'New key'}
+            </button>
+          ) : createKey.isError ? (
             <button type="button" onClick={make} className="h-11 px-3.5 rounded-[12px] text-body font-extrabold" style={secondaryStyle}>Retry</button>
           ) : (
             <button
@@ -208,7 +219,9 @@ function ShortcutStep({ keyValue, onKey, onNext }: { keyValue: string | null; on
           )}
         </div>
         <p className="text-meta font-semibold leading-relaxed rounded-[12px] px-3 py-2.5" style={{ background: 'var(--warning-soft)', color: 'var(--warning)' }}>
-          Anyone with this key can add expenses to your group. Keep it to yourself. You can replace it in settings at any time.
+          {connected
+            ? 'Your shortcut already has this key. Only make a new one if you’re adding the shortcut again: the current key stops working at once.'
+            : 'Anyone with this key can add expenses to your group. Keep it to yourself. You can replace it in settings at any time.'}
         </p>
       </section>
 
@@ -226,7 +239,7 @@ function ShortcutStep({ keyValue, onKey, onNext }: { keyValue: string | null; on
         ) : (
           <p className="rounded-[16px] px-4 py-3 text-body font-semibold text-center" style={{ background: 'var(--subtle)', color: 'var(--ink)' }}>The shortcut link isn&apos;t ready yet.</p>
         )}
-        <button type="button" onClick={onNext} disabled={!keyValue} className={`${secondaryButton} disabled:opacity-50`} style={secondaryStyle}>I&apos;ve added it</button>
+        <button type="button" onClick={onNext} disabled={!keyValue && !connected} className={`${secondaryButton} disabled:opacity-50`} style={secondaryStyle}>I&apos;ve added it</button>
       </div>
     </>
   )
