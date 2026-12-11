@@ -19,7 +19,7 @@ export function ProfileDebts() {
       ? `${CURRENCY} ${fmt(summary.totalLeft)} left on ${summary.activeCount} ${summary.activeCount === 1 ? 'debt' : 'debts'}`
       : summary.paidOffCount > 0
         ? 'All paid off'
-        : 'Track loans and cards, and what’s left to pay.'
+        : 'Track loans and credit cards'
 
   return (
     <section aria-labelledby="money" className="mb-4 flex flex-col gap-2">

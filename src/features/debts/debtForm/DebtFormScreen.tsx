@@ -86,7 +86,8 @@ function DebtForm({ data, editing }: { data: ExpenseAddData; editing?: DebtView 
   const ordered = debtCategory ? [debtCategory, ...categories.filter(c => c !== debtCategory)] : categories
 
   const openingValue = parseFloat(opening)
-  const fullValue = full ? parseFloat(full) : null
+  // A card has no fixed amount borrowed to measure progress against.
+  const fullValue = full && type !== 'credit_card' ? parseFloat(full) : null
   const trimmedName = name.trim()
   const fullTooSmall = fullValue !== null && openingValue > 0 && fullValue < openingValue
   const needsCategory = counts && !chosenId && !serverPicks
@@ -213,7 +214,7 @@ function DebtForm({ data, editing }: { data: ExpenseAddData; editing?: DebtView 
         />
       </div>
 
-      <div className="px-5 pt-5">
+      {type !== 'credit_card' && <div className="px-5 pt-5">
         <FieldLabel htmlFor="debt-full">Full amount borrowed</FieldLabel>
         <div className="flex items-center gap-2 rounded-[15px] px-4 py-3.5" style={field}>
           <span className="text-input font-bold" style={{ color: 'var(--muted)' }}>{CURRENCY}</span>
@@ -231,7 +232,7 @@ function DebtForm({ data, editing }: { data: ExpenseAddData; editing?: DebtView 
         </div>
         <p className="text-meta font-medium mt-1.5" style={{ color: 'var(--muted)' }}>Shows how much you’ve paid off so far.</p>
         {fullTooSmall && <div className="mt-2"><ErrorText>The full amount can’t be less than what’s left to pay.</ErrorText></div>}
-      </div>
+      </div>}
 
       <div className="px-5 pt-5">
         <div className="flex items-start gap-3 rounded-[15px] px-4 py-3.5" style={{ background: 'var(--card)', border: '1px solid var(--hairline)' }}>
