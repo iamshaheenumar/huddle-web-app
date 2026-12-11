@@ -4,23 +4,33 @@ import { useState } from 'react'
 import Link from 'next/link'
 import { useParams, useRouter } from 'next/navigation'
 import { useIsMutating, useMutation, useQueryClient } from '@tanstack/react-query'
-import { CheckCircle, Plus, Trash } from '@phosphor-icons/react'
+import { CalendarCheck, CheckCircle, LinkSimpleBreak, Plus, Trash } from '@phosphor-icons/react'
 import AddCategorySheet from '@/features/common/AddCategorySheet'
+import BottomSheet from '@/features/common/BottomSheet'
 import CategoryIcon from '@/features/common/CategoryIcon'
 import ConfirmSheet from '@/features/common/ConfirmSheet'
+import Segmented from '@/features/common/Segmented'
 import Toggle from '@/features/common/Toggle'
+import { todayDate } from '@/features/dashboard/dates'
+import type { RecurringRow } from '@/features/recurring/queries'
 import ExpenseAddSkeleton from '@/features/expenseAdd/expenseAddSkeleton/ExpenseAddSkeleton'
 import { useExpenseAddData, type ExpenseAddData } from '@/features/expenseAdd/queries'
 import { cleanAmount, groupAmount } from '@/lib/amount'
 import { CURRENCY } from '@/lib/constants'
 import { DEBT_CATEGORY, DEBT_TYPE_LABEL, DEBT_TYPES, roundMoney } from '@/lib/debts'
+import { fmt } from '@/lib/format'
 import { persistNow } from '@/lib/query/client'
 import {
-  ADD_DEBT, DELETE_DEBT, UPDATE_DEBT,
-  type DebtDelete, type DebtDraft, type DebtFields, type DebtUpdate,
+  ADD_DEBT, ADD_RECURRING, DELETE_DEBT, DELETE_RECURRING, LINK_RECURRING, UPDATE_DEBT,
+  type DebtDelete, type DebtDraft, type DebtFields, type DebtUpdate, type RecurringDelete, type RecurringDraft, type RecurringLink,
 } from '@/lib/query/mutations'
+import { emiPlan, longDate, occurrence, scheduleLabel } from '@/lib/recurring'
 import type { Category, DebtType } from '@/types'
-import { AmountInput, BackButton, DebtIcon, ErrorText, FieldLabel, HeaderTitle, PrimaryButton } from '../debtUi/DebtUi'
+import {
+  AmountInput, BackButton, CountField, DateField, DebtIcon, ErrorText, FieldLabel, HeaderTitle, MoneyField, PayerChips, PrimaryButton,
+} from '../debtUi/DebtUi'
+import { RuleOption, ruleTitle } from '../emiSheet/EmiSheet'
+import { newEmi, planFor, useEmis, useLinkableRules } from '../emi'
 import { useDebts, type DebtView } from '../queries'
 
 // /debts/new, and /debts/[id]/edit when there's an id.
@@ -28,13 +38,14 @@ export default function DebtFormScreen() {
   const { id } = useParams<{ id?: string }>()
   const data = useExpenseAddData()
   const debts = useDebts()
+  const emis = useEmis()
   // Deleting from this screen hides the form before the screen navigates away.
   const deleting = useIsMutating({
     mutationKey: DELETE_DEBT,
     predicate: m => !!id && (m.state.variables as DebtDelete | undefined)?.id === id,
   })
 
-  if (!data || (id && !debts) || deleting > 0) return <ExpenseAddSkeleton />
+  if (!data || (id && (!debts || !emis)) || deleting > 0) return <ExpenseAddSkeleton />
   const editing = id ? debts?.find(d => d.id === id) : undefined
 
   if (id && !editing) {
@@ -46,7 +57,7 @@ export default function DebtFormScreen() {
     )
   }
 
-  return <DebtForm key={`${data.groupId}:${editing?.id ?? 'new'}`} data={data} editing={editing} />
+  return <DebtForm key={`${data.groupId}:${editing?.id ?? 'new'}`} data={data} editing={editing} emi={editing && emis?.get(editing.id)} />
 }
 
 const display = (c: Pick<Category, 'name' | 'icon' | 'color' | 'bg_color'>) => ({ name: c.name, icon: c.icon, color: c.color, bg_color: c.bg_color })
@@ -56,12 +67,19 @@ const chipOn: React.CSSProperties = { background: 'var(--inverse)', color: 'var(
 const chipOff: React.CSSProperties = { background: 'var(--card)', color: 'var(--ink)', border: '1px solid var(--line)', fontWeight: 600 }
 const field: React.CSSProperties = { background: 'var(--card)', border: '1px solid var(--hairline)', color: 'var(--ink)' }
 
-function DebtForm({ data, editing }: { data: ExpenseAddData; editing?: DebtView }) {
+type PayMode = 'emi' | 'manual'
+
+function DebtForm({ data, editing, emi }: { data: ExpenseAddData; editing?: DebtView; emi?: RecurringRow }) {
   const router = useRouter()
   const queryClient = useQueryClient()
   const addDebt = useMutation<void, Error, DebtDraft>({ mutationKey: ADD_DEBT })
   const updateDebt = useMutation<void, Error, DebtUpdate>({ mutationKey: UPDATE_DEBT })
   const deleteDebt = useMutation<void, Error, DebtDelete>({ mutationKey: DELETE_DEBT })
+  const addRecurring = useMutation<void, Error, RecurringDraft>({ mutationKey: ADD_RECURRING })
+  const linkRecurring = useMutation<void, Error, RecurringLink>({ mutationKey: LINK_RECURRING })
+  const deleteRecurring = useMutation<void, Error, RecurringDelete>({ mutationKey: DELETE_RECURRING })
+  const linkable = useLinkableRules() ?? []
+  const today = todayDate()
 
   const [categories, setCategories] = useState<Category[]>(data.categories)
   const [addingCategory, setAddingCategory] = useState(false)
@@ -76,6 +94,20 @@ function DebtForm({ data, editing }: { data: ExpenseAddData; editing?: DebtView 
   // budget: what was bought on the card is usually logged already.
   const [countsTouched, setCountsTouched] = useState(!!editing)
   const [categoryId, setCategoryId] = useState<string | null>(editing?.category_id ?? null)
+  // New debts only: a loan is usually a fixed EMI, anything else paid as you go,
+  // until the user chooses.
+  const [payMode, setPayMode] = useState<PayMode>('emi')
+  const [payTouched, setPayTouched] = useState(false)
+  const [emiAmount, setEmiAmount] = useState('')
+  const [emisLeft, setEmisLeft] = useState('')
+  const [emiStart, setEmiStart] = useState(occurrence(today, 'monthly', 1))
+  const [emiPaidBy, setEmiPaidBy] = useState(data.currentUserId)
+  // An existing recurring payment to use as the EMI.
+  const [linkedId, setLinkedId] = useState<string | null>(null)
+  const [choosingRule, setChoosingRule] = useState(false)
+  // Left to pay fills in as EMI × EMIs left until the user types it.
+  const [openingTouched, setOpeningTouched] = useState(!!editing)
+  const [stopEmi, setStopEmi] = useState(true)
 
   // "Loans & EMIs": the group's own once it exists, else made by the server on save.
   const debtCategory = categories.find(isDebtCategory)
@@ -85,25 +117,47 @@ function DebtForm({ data, editing }: { data: ExpenseAddData; editing?: DebtView 
   const chosen = categories.find(c => c.id === chosenId)
   const ordered = debtCategory ? [debtCategory, ...categories.filter(c => c !== debtCategory)] : categories
 
-  const openingValue = parseFloat(opening)
+  const emiMode = !editing && payMode === 'emi'
+  const linked = emiMode ? linkable.find(r => r.id === linkedId) : undefined
+  const emiValue = linked ? Number(linked.amount) : parseFloat(emiAmount)
+  const countValue = parseInt(emisLeft, 10)
+  const autoOpening = emiMode && emiValue > 0 && countValue > 0 ? roundMoney(emiValue * countValue) : null
+  const openingRaw = !openingTouched && autoOpening !== null ? String(autoOpening) : opening
+  const openingValue = parseFloat(openingRaw)
+  // An EMI's payments are expenses, so they always count.
+  const countsAsSpending = emiMode || !!emi || counts
+  const plan = !emiMode || !(emiValue > 0) || !(openingValue > 0)
+    ? null
+    : linked ? (linked.next_due_date ? emiPlan(linked, openingValue) : null) : planFor(emiValue, emiStart, openingValue)
   // A card has no fixed amount borrowed to measure progress against.
   const fullValue = full && type !== 'credit_card' ? parseFloat(full) : null
   const trimmedName = name.trim()
   const fullTooSmall = fullValue !== null && openingValue > 0 && fullValue < openingValue
-  const needsCategory = counts && !chosenId && !serverPicks
+  const needsCategory = countsAsSpending && !chosenId && !serverPicks
   const reason = !trimmedName
     ? 'Name the debt'
-    : !(openingValue > 0)
-      ? 'Enter what’s left to pay'
-      : fullTooSmall
-        ? 'Check the full amount'
-        : needsCategory
-          ? 'Choose a category'
-          : null
+    : emiMode && !linked && !(emiValue > 0)
+      ? 'Enter the EMI amount'
+      : emiMode && !linked && emiStart < today
+        ? 'The next EMI can’t be in the past'
+        : !(openingValue > 0)
+          ? emiMode ? 'Enter EMIs left or what’s left to pay' : 'Enter what’s left to pay'
+          : fullTooSmall
+            ? 'Check the full amount'
+            : needsCategory
+              ? 'Choose a category'
+              : null
 
   function pickType(t: DebtType) {
     setType(t)
     if (!countsTouched) setCounts(t !== 'credit_card')
+    if (!payTouched) setPayMode(t === 'loan' ? 'emi' : 'manual')
+  }
+
+  function typeOpening(raw: string) {
+    setOpening(raw)
+    // Clearing it goes back to EMI × EMIs left.
+    setOpeningTouched(raw !== '')
   }
 
   function save() {
@@ -117,7 +171,7 @@ function DebtForm({ data, editing }: { data: ExpenseAddData; editing?: DebtView 
       type,
       opening_balance: roundMoney(openingValue),
       original_amount: fullValue ? roundMoney(fullValue) : null,
-      counts_as_spending: counts,
+      counts_as_spending: countsAsSpending,
       category_id: chosenId,
     }
     if (editing) {
@@ -125,7 +179,26 @@ function DebtForm({ data, editing }: { data: ExpenseAddData; editing?: DebtView 
       persistNow(queryClient)
       router.back()
     } else {
-      addDebt.mutate({ debt, created_at: now, categories: chosen ? display(chosen) : DEBT_CATEGORY })
+      const categories = chosen ? display(chosen) : DEBT_CATEGORY
+      addDebt.mutate({ debt, created_at: now, categories })
+      // Queued after the debt, so the server has it when the EMI arrives.
+      if (linked) {
+        linkRecurring.mutate({ id: linked.id, debt_id: debt.id })
+      } else if (emiMode) {
+        addRecurring.mutate(newEmi({
+          debtId: debt.id,
+          groupId: debt.group_id,
+          name: debt.name,
+          categoryId: chosenId,
+          categories,
+          amount: emiValue,
+          start: emiStart,
+          paidBy: emiPaidBy,
+          payer: data.members.find(m => m.id === emiPaidBy),
+          left: debt.opening_balance,
+          today,
+        }))
+      }
       persistNow(queryClient)
       router.replace(`/debts/${debt.id}`)
     }
@@ -133,12 +206,13 @@ function DebtForm({ data, editing }: { data: ExpenseAddData; editing?: DebtView 
 
   function remove() {
     if (!editing) return
+    if (emi && stopEmi) deleteRecurring.mutate({ id: emi.id })
     deleteDebt.mutate({ id: editing.id })
     persistNow(queryClient)
     router.replace('/debts')
   }
 
-  const spendingChanged = editing && counts !== editing.counts_as_spending && editing.activity.some(a => a.type === 'payment')
+  const spendingChanged = editing && countsAsSpending !== editing.counts_as_spending && editing.activity.some(a => a.type === 'payment')
 
   return (
     <div className="flex flex-col min-h-screen pb-10" style={{ background: 'var(--background)' }}>
@@ -155,7 +229,17 @@ function DebtForm({ data, editing }: { data: ExpenseAddData; editing?: DebtView 
       </div>
 
       <div className="px-5 pt-6">
-        <AmountInput id="debt-left" label={editing ? 'Left to pay when you added it' : 'Left to pay'} value={opening} onChange={setOpening} autoFocus={!editing} />
+        <AmountInput id="debt-left" label={editing ? 'Left to pay when you added it' : 'Left to pay'} value={openingRaw} onChange={typeOpening} autoFocus={!editing} />
+        {emiMode && autoOpening !== null && (!openingTouched ? (
+          <p className="text-meta font-medium text-center mt-2" style={{ color: 'var(--muted)' }}>
+            {fmt(emiValue)} × {countValue} {countValue === 1 ? 'EMI' : 'EMIs'}
+          </p>
+        ) : autoOpening !== openingValue && (
+          <p className="text-meta font-medium text-center mt-2" style={{ color: 'var(--muted)' }}>
+            EMI × EMIs left is {fmt(autoOpening)}.{' '}
+            <button type="button" onClick={() => typeOpening('')} className="font-bold" style={{ color: 'var(--primary-text)' }}>Use that</button>
+          </p>
+        ))}
         {editing && (
           <p className="text-meta font-medium text-center mt-2" style={{ color: 'var(--muted)' }}>
             To change what’s left now, use Update balance.
@@ -214,6 +298,75 @@ function DebtForm({ data, editing }: { data: ExpenseAddData; editing?: DebtView 
         />
       </div>
 
+      {!editing && (
+        <div className="px-5 pt-5">
+          <FieldLabel>How do you pay it?</FieldLabel>
+          <Segmented
+            label="How do you pay it?"
+            options={[{ value: 'emi', label: 'Fixed EMI' }, { value: 'manual', label: 'Pay as you go' }]}
+            value={payMode}
+            onChange={m => { setPayMode(m); setPayTouched(true) }}
+            track="var(--track)"
+          />
+          {emiMode && (
+            <div className="mt-3.5 flex flex-col gap-3.5">
+              {linked ? (
+                <div className="flex items-center gap-2">
+                  <div className="flex-1 min-w-0 flex flex-col">
+                    <RuleOption rule={linked} selected onSelect={() => setChoosingRule(true)} />
+                  </div>
+                  <button type="button" onClick={() => setLinkedId(null)} aria-label={`Don’t use ${ruleTitle(linked)}`} className="w-11 h-11 shrink-0 rounded-[14px] flex items-center justify-center" style={{ background: 'var(--card)', border: '1px solid var(--line)', color: 'var(--ink-2)' }}>
+                    <LinkSimpleBreak size={17} weight="bold" />
+                  </button>
+                </div>
+              ) : (
+                <>
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <div>
+                      <FieldLabel htmlFor="emi-amount">EMI amount</FieldLabel>
+                      <MoneyField id="emi-amount" value={emiAmount} onChange={setEmiAmount} />
+                    </div>
+                    <div>
+                      <FieldLabel htmlFor="emi-count">EMIs left</FieldLabel>
+                      <CountField id="emi-count" value={emisLeft} onChange={setEmisLeft} />
+                    </div>
+                  </div>
+                  <div>
+                    <FieldLabel htmlFor="emi-start">Next EMI</FieldLabel>
+                    <DateField id="emi-start" value={emiStart} onChange={setEmiStart} min={today} />
+                  </div>
+                  <div>
+                    <FieldLabel>Paid by</FieldLabel>
+                    <PayerChips label="EMI paid by" members={data.members} currentUserId={data.currentUserId} value={emiPaidBy} onChange={setEmiPaidBy} />
+                  </div>
+                </>
+              )}
+              {linked && (
+                <div>
+                  <FieldLabel htmlFor="emi-count">EMIs left</FieldLabel>
+                  <CountField id="emi-count" value={emisLeft} onChange={setEmisLeft} />
+                </div>
+              )}
+              <p className="flex items-start gap-1.5 text-meta font-semibold" style={{ color: 'var(--ink-2)' }}>
+                <CalendarCheck size={15} weight="fill" className="shrink-0 mt-px" style={{ color: 'var(--primary-text)' }} />
+                <span>
+                  {linked ? scheduleLabel(linked.frequency, linked.start_date) : scheduleLabel('monthly', emiStart)}
+                  {plan && plan.count > 0 && plan.lastDate && (plan.leftAfter > 0
+                    ? ` · it ends before this is paid off`
+                    : ` · last on ${longDate(plan.lastDate)}`)}
+                  {!linked && emiStart === today && '. The first one is logged today.'}
+                </span>
+              </p>
+              {!linked && linkable.length > 0 && (
+                <button type="button" onClick={() => setChoosingRule(true)} className="self-start text-meta font-bold" style={{ color: 'var(--primary-text)' }}>
+                  Already a recurring payment? Use it
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
       {type !== 'credit_card' && <div className="px-5 pt-5">
         <FieldLabel htmlFor="debt-full">Full amount borrowed</FieldLabel>
         <div className="flex items-center gap-2 rounded-[15px] px-4 py-3.5" style={field}>
@@ -234,24 +387,26 @@ function DebtForm({ data, editing }: { data: ExpenseAddData; editing?: DebtView 
         {fullTooSmall && <div className="mt-2"><ErrorText>The full amount can’t be less than what’s left to pay.</ErrorText></div>}
       </div>}
 
-      <div className="px-5 pt-5">
+      {!emiMode && <div className="px-5 pt-5">
         <div className="flex items-start gap-3 rounded-[15px] px-4 py-3.5" style={{ background: 'var(--card)', border: '1px solid var(--hairline)' }}>
           <div className="flex-1 min-w-0">
             <p className="text-body font-bold" style={{ color: 'var(--ink)' }}>Count payments as spending</p>
             <p className="text-meta font-medium mt-0.5" style={{ color: 'var(--muted)' }}>
-              {counts
-                ? 'Payments show on Home and in History, in your budget.'
-                : 'Payments only lower what’s left. Best for cards whose purchases you already log.'}
+              {emi
+                ? 'Its EMI is logged as spending, so this stays on.'
+                : countsAsSpending
+                  ? 'Payments show on Home and in History, in your budget.'
+                  : 'Payments only lower what’s left. Best for cards whose purchases you already log.'}
             </p>
           </div>
-          <Toggle label="Count payments as spending" checked={counts} onChange={v => { setCounts(v); setCountsTouched(true) }} />
+          <Toggle label="Count payments as spending" checked={countsAsSpending} disabled={!!emi} onChange={v => { setCounts(v); setCountsTouched(true) }} />
         </div>
         {spendingChanged && (
           <p className="text-meta font-medium mt-1.5" style={{ color: 'var(--muted)' }}>Payments already recorded stay as they are.</p>
         )}
-      </div>
+      </div>}
 
-      {counts && (
+      {countsAsSpending && (
         <div className="px-5 pt-5">
           <div className="flex items-baseline justify-between mb-2.5">
             <span className="text-body font-bold" style={{ color: 'var(--ink-2)' }}>Payments go under</span>
@@ -295,7 +450,7 @@ function DebtForm({ data, editing }: { data: ExpenseAddData; editing?: DebtView 
 
       <div className="px-5 pt-7">
         <PrimaryButton ready={!reason} onClick={save} icon={<CheckCircle size={18} weight="fill" />}>
-          {reason ?? (editing ? 'Save changes' : `Add ${trimmedName}`)}
+          {reason ?? (editing ? 'Save changes' : `Add ${trimmedName} · ${CURRENCY} ${fmt(openingValue)} to pay`)}
         </PrimaryButton>
       </div>
 
@@ -306,7 +461,31 @@ function DebtForm({ data, editing }: { data: ExpenseAddData; editing?: DebtView 
         title={`Delete ${editing?.name ?? 'this debt'}?`}
         description="Payments that counted as spending stay in History. Its charges and corrections are removed."
         confirmLabel="Delete debt"
-      />
+      >
+        {emi && (
+          <div className="flex items-center gap-3 rounded-[16px] px-4 py-3 text-left" style={{ background: 'var(--card)', border: '1px solid var(--hairline)' }}>
+            <div className="flex-1 min-w-0">
+              <p className="text-body font-bold" style={{ color: 'var(--ink)' }}>Stop its EMI too</p>
+              <p className="text-meta font-medium mt-0.5" style={{ color: 'var(--muted)' }}>
+                {stopEmi ? 'No more EMIs are logged.' : `It carries on as a recurring payment of ${CURRENCY} ${fmt(Number(emi.amount))}.`}
+              </p>
+            </div>
+            <Toggle label="Stop its EMI too" checked={stopEmi} onChange={setStopEmi} />
+          </div>
+        )}
+      </ConfirmSheet>
+
+      <BottomSheet open={choosingRule} onClose={() => setChoosingRule(false)} labelledBy="choose-rule-title">
+        <div className="pt-4">
+          <h2 id="choose-rule-title" className="text-section font-extrabold" style={{ color: 'var(--ink)' }}>Use a recurring payment</h2>
+          <p className="text-meta font-medium" style={{ color: 'var(--muted)' }}>Its next payments go towards this debt and stop once it’s paid off.</p>
+        </div>
+        <div role="radiogroup" aria-label="Recurring payment" className="pt-4 pb-2 flex flex-col gap-2">
+          {linkable.map(r => (
+            <RuleOption key={r.id} rule={r} selected={r.id === linkedId} onSelect={() => { setLinkedId(r.id); setChoosingRule(false) }} />
+          ))}
+        </div>
+      </BottomSheet>
     </div>
   )
 }

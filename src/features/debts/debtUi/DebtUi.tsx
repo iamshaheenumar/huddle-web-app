@@ -164,6 +164,60 @@ export function DateChips({ value, onChange, label }: { value: string; onChange:
   )
 }
 
+const fieldBox: React.CSSProperties = { background: 'var(--card)', border: '1px solid var(--hairline)', color: 'var(--ink)' }
+
+// A smaller amount field: "AED 2,150". `value` is the raw number string.
+export function MoneyField({ id, value, onChange, placeholder }: { id: string; value: string; onChange: (raw: string) => void; placeholder?: string }) {
+  return (
+    <div className="flex items-center gap-2 rounded-[15px] px-4 py-3.5" style={fieldBox}>
+      <span className="text-input font-bold" style={{ color: 'var(--muted)' }}>{CURRENCY}</span>
+      <input
+        id={id}
+        type="text"
+        inputMode="decimal"
+        autoComplete="off"
+        placeholder={placeholder ?? '0'}
+        value={groupAmount(value)}
+        onChange={e => onChange(cleanAmount(e.target.value))}
+        className="flex-1 min-w-0 text-input font-semibold tabular-nums bg-transparent outline-none"
+        style={{ color: 'var(--ink)' }}
+      />
+    </div>
+  )
+}
+
+// A whole number, e.g. EMIs left.
+export function CountField({ id, value, onChange, suffix }: { id: string; value: string; onChange: (raw: string) => void; suffix?: string }) {
+  return (
+    <div className="flex items-center gap-2 rounded-[15px] px-4 py-3.5" style={fieldBox}>
+      <input
+        id={id}
+        type="text"
+        inputMode="numeric"
+        autoComplete="off"
+        placeholder="0"
+        value={value}
+        onChange={e => onChange(e.target.value.replace(/\D/g, '').replace(/^0+/, '').slice(0, 4))}
+        className="flex-1 min-w-0 text-input font-semibold tabular-nums bg-transparent outline-none"
+        style={{ color: 'var(--ink)' }}
+      />
+      {suffix && <span className="text-input font-semibold" style={{ color: 'var(--muted)' }}>{suffix}</span>}
+    </div>
+  )
+}
+
+// A date from today on, e.g. the next EMI. The native picker sits invisibly over the field.
+export function DateField({ id, value, onChange, min }: { id: string; value: string; onChange: (date: string) => void; min?: string }) {
+  const label = new Date(`${value}T00:00:00Z`).toLocaleDateString('en-AE', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' })
+  return (
+    <label className="relative flex items-center gap-3 rounded-[15px] px-4 py-3.5 cursor-pointer focus-within:outline-2 focus-within:outline-offset-2" style={{ ...fieldBox, outlineColor: 'var(--focus-ring)' }}>
+      <CalendarBlank size={18} style={{ color: 'var(--muted)' }} />
+      <span className="flex-1 text-input font-semibold">{label}</span>
+      <input id={id} type="date" value={value} min={min} onChange={e => e.target.value && onChange(e.target.value)} className="absolute inset-0 opacity-0 cursor-pointer text-input" />
+    </label>
+  )
+}
+
 export function ErrorText({ children }: { children: React.ReactNode }) {
   return <p className="text-meta font-semibold rounded-xl px-3 py-2" style={{ color: 'var(--danger-text)', background: 'var(--danger-soft)' }}>{children}</p>
 }

@@ -51,6 +51,8 @@ export type HistoryTxn = {
   pending?: boolean
   // Logged from an Apple Pay payment by the auto-log shortcut
   applePay?: boolean
+  // A payment towards a debt
+  debt?: boolean
   id: string
   kind: TxnKind
   amount: number

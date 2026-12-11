@@ -5,11 +5,13 @@ import Link from 'next/link'
 import { useParams } from 'next/navigation'
 import { useIsMutating, useMutation, useQueryClient } from '@tanstack/react-query'
 import {
-  CheckCircle, Flag, HandCoins, PencilSimple, PlusCircle, Prohibit, SlidersHorizontal, Trash, TrendUp,
+  ArrowsClockwise, CalendarCheck, CaretRight, CheckCircle, Flag, HandCoins, PencilSimple, Plus, PlusCircle, Prohibit, SlidersHorizontal, Trash, TrendUp,
 } from '@phosphor-icons/react'
 import CategoryIcon from '@/features/common/CategoryIcon'
 import ConfirmSheet from '@/features/common/ConfirmSheet'
 import SyncingBadge from '@/features/common/SyncingBadge'
+import Toggle from '@/features/common/Toggle'
+import type { RecurringRow } from '@/features/recurring/queries'
 import { Sk } from '@/features/common/Skeleton'
 import { HERO_FILL, HERO_PANEL, HERO_SOFT, HERO_TRACK } from '@/features/common/heroCard'
 import { dayLabel } from '@/features/dashboard/dates'
@@ -19,17 +21,21 @@ import { DEBT_CATEGORY, DEBT_TYPE_LABEL } from '@/lib/debts'
 import { fmt } from '@/lib/format'
 import { persistNow } from '@/lib/query/client'
 import {
-  DELETE_DEBT, DELETE_DEBT_ENTRY, DELETE_EXPENSE,
-  type DebtDelete, type DebtEntryDelete, type ExpenseDelete,
+  DELETE_DEBT, DELETE_DEBT_ENTRY, DELETE_EXPENSE, TOGGLE_RECURRING,
+  type DebtDelete, type DebtEntryDelete, type ExpenseDelete, type RecurringToggle,
 } from '@/lib/query/mutations'
+import { monthYear, scheduleLabel, shortDate } from '@/lib/recurring'
 import { BackButton, HeaderTitle, iconButton } from '../debtUi/DebtUi'
 import RecordPaymentSheet from '../recordPayment/RecordPaymentSheet'
 import UpdateBalanceSheet from '../updateBalance/UpdateBalanceSheet'
+import EmiSheet from '../emiSheet/EmiSheet'
+import { emiStatus, useEmis, type EmiStatus } from '../emi'
 import { useDebts, type DebtActivity, type DebtView } from '../queries'
 
 export default function DebtDetailScreen() {
   const { id } = useParams<{ id: string }>()
   const debts = useDebts()
+  const emis = useEmis()
   const data = useExpenseAddData()
   // Deleting from the edit screen hides the debt before it navigates away.
   const deleting = useIsMutating({
@@ -37,7 +43,7 @@ export default function DebtDetailScreen() {
     predicate: m => (m.state.variables as DebtDelete | undefined)?.id === id,
   })
 
-  if (!debts || !data || deleting > 0) return <DetailSkeleton />
+  if (!debts || !emis || !data || deleting > 0) return <DetailSkeleton />
   const debt = debts.find(d => d.id === id)
   if (!debt) {
     return (
@@ -47,7 +53,7 @@ export default function DebtDetailScreen() {
       </div>
     )
   }
-  return <DebtDetail debt={debt} data={data} />
+  return <DebtDetail debt={debt} data={data} emi={emis.get(debt.id)} />
 }
 
 const TYPE_LABEL: Record<DebtActivity['type'], string> = {
@@ -62,12 +68,13 @@ function signedEffect(a: DebtActivity) {
   return `${n > 0 ? '+' : '−'}${fmt(Math.abs(n))}`
 }
 
-function DebtDetail({ debt, data }: { debt: DebtView; data: ExpenseAddData }) {
+function DebtDetail({ debt, data, emi }: { debt: DebtView; data: ExpenseAddData; emi: RecurringRow | undefined }) {
   const queryClient = useQueryClient()
   const deleteExpense = useMutation<void, Error, ExpenseDelete>({ mutationKey: DELETE_EXPENSE })
   const deleteEntry = useMutation<void, Error, DebtEntryDelete>({ mutationKey: DELETE_DEBT_ENTRY })
   const [paying, setPaying] = useState(false)
   const [updating, setUpdating] = useState(false)
+  const [settingUpEmi, setSettingUpEmi] = useState(false)
   const [removing, setRemoving] = useState<DebtActivity | null>(null)
   const closeConfirm = useCallback(() => setRemoving(null), [])
 
@@ -75,6 +82,9 @@ function DebtDetail({ debt, data }: { debt: DebtView; data: ExpenseAddData }) {
   const names = new Map(data.members.map(m => [m.id, m.id === data.currentUserId ? 'You' : m.display_name.split(' ')[0]]))
   const category = debt.categories ?? (debt.pending && !debt.category_id ? DEBT_CATEGORY : null)
   const original = debt.original_amount
+  const status = emiStatus(debt, emi)
+  // EMIs left and the month it's paid off, when the EMI alone clears it.
+  const payoff = status?.plan && status.plan.leftAfter === 0 && status.plan.lastDate ? status.plan : null
 
   function handleRemove() {
     if (!removing) return
@@ -89,6 +99,7 @@ function DebtDetail({ debt, data }: { debt: DebtView; data: ExpenseAddData }) {
     // A payment's note defaults to the debt's name, which says nothing here.
     if (a.note && a.note !== debt.name) return a.note
     if (a.type === 'payment' && a.source === 'entry') return 'Payment outside budget'
+    if (a.emi) return 'EMI'
     return TYPE_LABEL[a.type]
   }
 
@@ -129,7 +140,21 @@ function DebtDetail({ debt, data }: { debt: DebtView; data: ExpenseAddData }) {
           {balance.charged > 0 && <span style={{ color: HERO_SOFT }}>+{fmt(balance.charged)} in charges</span>}
           {balance.left < 0 && <span style={{ color: HERO_SOFT }}>Overpaid by {fmt(-balance.left)}</span>}
         </div>
+        {payoff && (
+          <div className="grid grid-cols-2 gap-2 mt-3.5">
+            <div className="rounded-[14px] px-3 py-2.5" style={{ background: HERO_PANEL }}>
+              <div className="text-row font-extrabold tabular-nums">{payoff.count}</div>
+              <div className="text-label font-semibold" style={{ color: HERO_SOFT }}>{payoff.count === 1 ? 'EMI left' : 'EMIs left'}</div>
+            </div>
+            <div className="rounded-[14px] px-3 py-2.5" style={{ background: HERO_PANEL }}>
+              <div className="text-row font-extrabold">{monthYear(payoff.lastDate!)}</div>
+              <div className="text-label font-semibold" style={{ color: HERO_SOFT }}>paid off</div>
+            </div>
+          </div>
+        )}
       </div>
+
+      {status && <EmiCard status={status} debt={debt} names={names} />}
 
       <div className="mx-5 mt-3 flex items-center gap-3 rounded-[18px] px-3.5 py-3" style={{ background: 'var(--card)', border: '1px solid var(--hairline)' }}>
         {debt.counts_as_spending && category
@@ -142,6 +167,12 @@ function DebtDetail({ debt, data }: { debt: DebtView; data: ExpenseAddData }) {
           </div>
         </div>
       </div>
+
+      {!status && !paidOff && debt.counts_as_spending && (
+        <button type="button" onClick={() => setSettingUpEmi(true)} className="mx-5 mt-3 flex items-center justify-center gap-2 rounded-[15px] py-3 text-body font-extrabold" style={{ border: '1.5px dashed var(--primary-line)', color: 'var(--primary-text)' }}>
+          <Plus size={15} weight="bold" /> Pay by EMI
+        </button>
+      )}
 
       <div className="mx-5 mt-3 flex gap-2.5">
         {!paidOff && (
@@ -198,6 +229,7 @@ function DebtDetail({ debt, data }: { debt: DebtView; data: ExpenseAddData }) {
 
       {paying && <RecordPaymentSheet debt={debt} data={data} onClose={() => setPaying(false)} />}
       {updating && <UpdateBalanceSheet debt={debt} onClose={() => setUpdating(false)} />}
+      {settingUpEmi && <EmiSheet debt={debt} data={data} onClose={() => setSettingUpEmi(false)} />}
 
       <ConfirmSheet
         open={removing !== null}
@@ -225,8 +257,55 @@ function DebtDetail({ debt, data }: { debt: DebtView; data: ExpenseAddData }) {
   )
 }
 
+// The debt's EMI: amount, schedule and payer, its pause switch, and when the next one is.
+function EmiCard({ status, debt, names }: { status: EmiStatus; debt: DebtView; names: Map<string, string> }) {
+  const queryClient = useQueryClient()
+  const toggle = useMutation<void, Error, RecurringToggle>({ mutationKey: TOGGLE_RECURRING })
+  const { rule, running, paused, next } = status
+  const ended = !paused && !running
+  const payer = names.get(rule.paid_by) ?? 'a former member'
+
+  function setActive(is_active: boolean) {
+    toggle.mutate({ id: rule.id, is_active })
+    persistNow(queryClient)
+  }
+
+  const line = debt.paidOff
+    ? 'Stopped · the debt is paid off'
+    : next
+      ? <>Next on <b style={{ color: 'var(--ink)' }}>{shortDate(next)}</b> · ends when paid off</>
+      : paused
+        ? 'Paused · no EMIs until you resume'
+        : 'Ended · edit it to start again'
+
+  return (
+    <div className="mx-5 mt-3 rounded-[18px] px-3.5" style={{ background: 'var(--card)', border: '1px solid var(--hairline)' }}>
+      <div className="flex items-center gap-3 py-3" style={{ borderBottom: '1px solid var(--hairline)' }}>
+        <span className="flex items-center justify-center rounded-[11px] flex-shrink-0" style={{ width: 36, height: 36, background: running ? 'var(--primary-soft)' : 'var(--subtle)', color: running ? 'var(--primary-text)' : 'var(--muted)' }}>
+          <ArrowsClockwise size={18} weight="bold" />
+        </span>
+        <div className="flex-1 min-w-0">
+          <div className="flex items-center gap-1.5">
+            <span className="text-body font-bold truncate" style={{ color: 'var(--ink)' }}>EMI · {CURRENCY} {fmt(Number(rule.amount))}</span>
+            {rule.pending && <SyncingBadge />}
+          </div>
+          <div className="text-meta font-medium truncate" style={{ color: 'var(--muted)' }}>{scheduleLabel(rule.frequency, rule.start_date)} · paid by {payer}</div>
+        </div>
+        <Toggle checked={running} disabled={ended} onChange={setActive} label={running ? 'Pause the EMI' : 'Resume the EMI'} />
+      </div>
+      <Link href={`/recurring/${rule.id}`} className="flex items-center gap-2 py-3 text-meta font-semibold" style={{ color: 'var(--ink-2)' }}>
+        <CalendarCheck size={16} weight="fill" className="shrink-0" style={{ color: running ? 'var(--primary-text)' : 'var(--muted)' }} />
+        <span className="flex-1 min-w-0 truncate">{line}</span>
+        <span className="shrink-0 flex items-center gap-0.5 font-bold" style={{ color: 'var(--primary-text)' }}>
+          Edit <CaretRight size={12} weight="bold" aria-hidden="true" />
+        </span>
+      </Link>
+    </div>
+  )
+}
+
 function ActivityIcon({ activity: a }: { activity: DebtActivity }) {
-  const Icon = a.type === 'payment' ? HandCoins : a.type === 'charge' ? TrendUp : SlidersHorizontal
+  const Icon = a.emi ? ArrowsClockwise : a.type === 'payment' ? HandCoins : a.type === 'charge' ? TrendUp : SlidersHorizontal
   const tone = a.type === 'payment' && a.source === 'expense'
     ? { background: 'var(--primary-soft)', color: 'var(--primary-text)' }
     : a.type === 'charge'

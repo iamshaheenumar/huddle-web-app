@@ -1,10 +1,12 @@
 'use client'
 
 import Link from 'next/link'
-import { Bank, CaretRight } from '@phosphor-icons/react'
+import { Bank, CaretRight, HandCoins } from '@phosphor-icons/react'
 import { CURRENCY } from '@/lib/constants'
 import { fmt } from '@/lib/format'
+import { shortDate } from '@/lib/recurring'
 import { debtsSummary, useDebts, useDebtsEnabled } from '../queries'
+import { nextEmi, useEmis } from '../emi'
 
 // You tab: the way in to Debts, with what's left across the group's debts.
 export function ProfileDebts() {
@@ -37,5 +39,48 @@ export function ProfileDebts() {
         <CaretRight size={16} weight="bold" className="shrink-0" style={{ color: 'var(--icon-subtle)' }} aria-hidden="true" />
       </Link>
     </section>
+  )
+}
+
+// Home: under the Recurring card, once the group has a debt that isn't paid off.
+export function HomeDebts() {
+  const enabled = useDebtsEnabled()
+  const debts = useDebts({ enabled })
+  const emis = useEmis()
+  if (!enabled || !debts) return null
+  const summary = debtsSummary(debts)
+  if (summary.activeCount === 0) return null
+
+  const next = nextEmi(debts, emis)
+  const details = [
+    next && `Next: ${next.debt.name} EMI on ${shortDate(next.date)}`,
+    `${summary.activeCount} active`,
+  ].filter(Boolean).join(' · ')
+
+  return (
+    <Link
+      href="/debts"
+      className="mx-5 mt-3 flex items-center gap-3 rounded-[18px] px-3.5 py-3"
+      style={{ background: 'var(--card)', border: '1px solid var(--hairline)' }}
+    >
+      <div className="flex items-center justify-center flex-shrink-0 rounded-[12px]" style={{ width: 38, height: 38, background: '#FCF3E0', color: '#C27C0E' }}>
+        <HandCoins size={19} weight="bold" aria-hidden="true" />
+      </div>
+      <div className="flex-1 min-w-0">
+        <div className="text-body font-bold truncate" style={{ color: 'var(--ink)' }}>Debts · {CURRENCY} {fmt(summary.totalLeft)} left</div>
+        <div className="text-meta font-medium mt-0.5 truncate" style={{ color: 'var(--muted)' }}>{details}</div>
+      </div>
+      <CaretRight size={16} weight="bold" style={{ color: 'var(--icon-subtle)' }} aria-hidden="true" />
+    </Link>
+  )
+}
+
+// Marks a transaction row that's a payment towards a debt.
+export function DebtTag() {
+  return (
+    <span className="inline-flex items-center gap-0.5 shrink-0 rounded-full px-1.5 py-px text-label font-bold" style={{ background: 'var(--subtle)', color: 'var(--ink-2)' }}>
+      <Bank size={10} weight="fill" aria-hidden="true" />
+      Debt
+    </span>
   )
 }

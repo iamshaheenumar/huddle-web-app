@@ -21,7 +21,7 @@ export type DebtRow = Debt & {
 }
 
 // A payment that counts as spending: an expense tagged with its debt.
-type PaymentRow = { id: string; debt_id: string; group_id: string; amount: number; note: string | null; expense_date: string; created_at: string; paid_by: string; pending?: boolean }
+type PaymentRow = { id: string; debt_id: string; group_id: string; amount: number; note: string | null; expense_date: string; created_at: string; paid_by: string; recurring_id?: string | null; pending?: boolean }
 type EntryRow = Omit<DebtEntry, 'created_by'> & { pending?: boolean }
 
 // One line of a debt's activity, newest first.
@@ -36,6 +36,8 @@ export type DebtActivity = {
   amount: number
   paidBy: string | null
   note: string | null
+  // Logged by the debt's EMI
+  emi?: boolean
   pending?: boolean
 }
 
@@ -90,7 +92,7 @@ function viewOf(debt: DebtRow, payments: PaymentRow[], entries: EntryRow[]): Deb
     entries.map(e => ({ type: e.type, amount: e.amount, date: e.entry_date })),
   )
   const activity: DebtActivity[] = [
-    ...payments.map(p => ({ id: p.id, source: 'expense' as const, type: 'payment' as const, date: p.expense_date, created_at: p.created_at, amount: Number(p.amount), paidBy: p.paid_by, note: p.note, pending: p.pending })),
+    ...payments.map(p => ({ id: p.id, source: 'expense' as const, type: 'payment' as const, date: p.expense_date, created_at: p.created_at, amount: Number(p.amount), paidBy: p.paid_by, note: p.note, emi: !!p.recurring_id, pending: p.pending })),
     ...entries.map(e => ({ id: e.id, source: 'entry' as const, type: e.type, date: e.entry_date, created_at: e.created_at, amount: Number(e.amount), paidBy: e.paid_by, note: e.note, pending: e.pending })),
   ].sort((a, b) => b.date.localeCompare(a.date) || b.created_at.localeCompare(a.created_at))
   return {
@@ -147,7 +149,7 @@ export function useDebts({ enabled = true }: { enabled?: boolean } = {}): DebtVi
     queryFn: async (): Promise<PaymentRow[]> => {
       const { data, error } = await createClient()
         .from('expenses')
-        .select('id, debt_id, group_id, amount, note, expense_date, created_at, paid_by')
+        .select('id, debt_id, group_id, amount, note, expense_date, created_at, paid_by, recurring_id')
         .eq('group_id', groupId!)
         .not('debt_id', 'is', null)
       if (error) throw error
@@ -164,7 +166,7 @@ export function useDebts({ enabled = true }: { enabled?: boolean } = {}): DebtVi
     ...payments.data,
     ...adds
       .filter(a => a.debt_id && a.group_id === groupId && a.kind !== 'income' && !fetchedPayments.has(a.id))
-      .map(a => ({ id: a.id, debt_id: a.debt_id!, group_id: a.group_id, amount: a.amount, note: a.note, expense_date: a.expense_date, created_at: a.created_at, paid_by: a.paid_by, pending: true })),
+      .map(a => ({ id: a.id, debt_id: a.debt_id!, group_id: a.group_id, amount: a.amount, note: a.note, expense_date: a.expense_date, created_at: a.created_at, paid_by: a.paid_by, recurring_id: a.recurring_id, pending: true })),
   ].filter(p => !deletedIds.has(p.id))
 
   return merged.debts

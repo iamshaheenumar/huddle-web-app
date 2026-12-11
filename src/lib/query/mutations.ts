@@ -11,6 +11,7 @@ export const ADD_RECURRING = ['recurring', 'add'] as const
 export const UPDATE_RECURRING = ['recurring', 'update'] as const
 export const TOGGLE_RECURRING = ['recurring', 'toggle'] as const
 export const DELETE_RECURRING = ['recurring', 'delete'] as const
+export const LINK_RECURRING = ['recurring', 'link'] as const
 export const ADD_DEBT = ['debt', 'add'] as const
 export const UPDATE_DEBT = ['debt', 'update'] as const
 export const DELETE_DEBT = ['debt', 'delete'] as const
@@ -60,6 +61,8 @@ export type RecurringRule = {
   end_type: EndType
   end_date: string | null
   max_occurrences: number | null
+  // Makes a new rule this debt's EMI. Not changed by an edit.
+  debt_id?: string | null
 }
 
 // A new recurring payment. `firstExpense` is today's payment when it starts
@@ -76,6 +79,8 @@ export type RecurringDraft = {
 export type RecurringUpdate = { rule: RecurringRule; categories: CategoryDisplay | null }
 export type RecurringToggle = { id: string; is_active: boolean }
 export type RecurringDelete = { id: string }
+// Makes an existing recurring payment a debt's EMI (or, with null, a plain one again).
+export type RecurringLink = { id: string; debt_id: string | null }
 
 // A debt's editable fields, as sent to create_debt() or saved by an edit.
 // category_id null on a new debt: create_debt() uses the group's "Loans & EMIs".
@@ -188,6 +193,15 @@ export function registerMutationDefaults(queryClient: QueryClient) {
       if (error) throw error
     },
     ...recurringWrite,
+  })
+
+  queryClient.setMutationDefaults(LINK_RECURRING, {
+    mutationFn: async ({ id, debt_id }: RecurringLink) => {
+      const { error } = await createClient().from('recurring_expenses').update({ debt_id } as never).eq('id', id)
+      if (error) throw error
+    },
+    ...recurringWrite,
+    onSettled: () => Promise.all([refreshAfterRecurringWrite(), queryClient.invalidateQueries({ queryKey: ['debts'] })]),
   })
 
   queryClient.setMutationDefaults(DELETE_RECURRING, {

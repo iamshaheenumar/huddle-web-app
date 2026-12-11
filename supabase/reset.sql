@@ -35,6 +35,7 @@ drop trigger if exists on_auth_user_created on auth.users;
 drop function if exists public.handle_new_user();
 drop function if exists public.create_debt(jsonb);
 drop function if exists public.debt_balances(uuid);
+drop function if exists public.debt_left(uuid);
 drop function if exists public.check_debt_group();
 drop function if exists public.create_group(text);
 drop function if exists public.user_group_ids();

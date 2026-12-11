@@ -653,6 +653,9 @@ $$;
 
 -- Creates the expenses for every due date up to p_today, for one group or (from
 -- the daily cron job) all groups. Returns how many expenses it inserted.
+-- A rule linked to a debt is that debt's EMI (see Debts below): each payment is
+-- tagged with the debt, the last one is only what's left, and the rule ends
+-- once the debt is paid off. Mirrored by emiDueThrough() in src/lib/recurring.ts.
 -- security definer: the cron job has no auth.uid(), so RLS would hide every
 -- row. Not callable by app users directly; they go through catch_up_recurring().
 create or replace function public.process_recurring_expenses(p_group_id uuid default null, p_today date default null)
@@ -667,6 +670,9 @@ declare
   v_inserted integer := 0;
   v_rows integer;
   v_steps integer;
+  -- What's left on an EMI's debt; null for other rules.
+  v_left numeric;
+  v_amount numeric;
 begin
   -- skip locked: an overlapping run (cron + an app catch-up) leaves the rule to
   -- whichever run locked it first instead of waiting on it.
@@ -686,15 +692,22 @@ begin
       continue;
     end if;
 
+    v_left := case when r.debt_id is not null then public.debt_left(r.debt_id) end;
     v_steps := 0;
     -- Capped so a long-missed daily rule can't run away in one call; the next
     -- run carries on from where this one stopped.
     while r.next_due_date is not null and r.next_due_date <= v_today and v_steps < 400 loop
-      insert into public.expenses (group_id, kind, category_id, paid_by, amount, note, expense_date, recurring_id)
-      values (r.group_id, r.kind, r.category_id, r.paid_by, r.amount, r.note, r.next_due_date, r.id)
+      -- Paid off (by hand, say) before this EMI came due: log nothing more.
+      exit when v_left <= 0;
+      v_amount := case when v_left is null then r.amount else least(r.amount, v_left) end;
+      insert into public.expenses (group_id, kind, category_id, paid_by, amount, note, expense_date, recurring_id, debt_id)
+      values (r.group_id, r.kind, r.category_id, r.paid_by, v_amount, r.note, r.next_due_date, r.id, r.debt_id)
       on conflict (recurring_id, expense_date) where recurring_id is not null do nothing;
       get diagnostics v_rows = row_count;
       v_inserted := v_inserted + v_rows;
+      if v_rows > 0 then
+        v_left := v_left - v_amount;
+      end if;
 
       -- Counted even on a conflict: a payment for that date exists either way.
       r.occurrences_created := r.occurrences_created + 1;
@@ -704,6 +717,11 @@ begin
       );
       v_steps := v_steps + 1;
     end loop;
+
+    -- An EMI whose debt is paid off has ended.
+    if v_left <= 0 then
+      r.next_due_date := null;
+    end if;
 
     update public.recurring_expenses
        set next_index = r.next_index,
@@ -744,8 +762,10 @@ grant execute on function public.catch_up_recurring(uuid) to authenticated;
 -- one transaction. Ids come from the device, so a retried call is a no-op.
 -- security invoker: RLS decides whether the caller may write.
 -- p_rule: { id, group_id, kind, category_id, paid_by, amount, note, frequency,
---           start_date, end_type, end_date, max_occurrences }
+--           start_date, end_type, end_date, max_occurrences, debt_id }
 -- kind is optional ('expense' when missing); income rules have no category_id.
+-- debt_id (optional) makes the rule that debt's EMI: with no category_id it
+-- takes the debt's, and its first payment is at most what's left.
 create or replace function public.create_recurring_expense(
   p_rule jsonb,
   p_first_expense_id uuid default null,
@@ -768,15 +788,25 @@ declare
     and v_start <= public.recurring_today()
     and (v_end_type <> 'on_date' or v_start <= v_end_date);
   v_created integer := case when v_first then 1 else 0 end;
+  v_debt uuid := (p_rule->>'debt_id')::uuid;
+  v_category uuid := (p_rule->>'category_id')::uuid;
+  v_amount numeric := (p_rule->>'amount')::numeric;
+  v_first_amount numeric;
 begin
+  -- A debt made offline had no category yet when its EMI was queued.
+  if v_debt is not null and v_category is null then
+    select d.category_id into v_category from public.debts d where d.id = v_debt;
+  end if;
+
   insert into public.recurring_expenses (
     id, group_id, kind, category_id, paid_by, amount, note, frequency, start_date,
-    end_type, end_date, max_occurrences, occurrences_created, next_index, next_due_date
+    end_type, end_date, max_occurrences, occurrences_created, next_index, next_due_date, debt_id
   ) values (
-    v_id, (p_rule->>'group_id')::uuid, v_kind, (p_rule->>'category_id')::uuid, (p_rule->>'paid_by')::uuid,
-    (p_rule->>'amount')::numeric, nullif(p_rule->>'note', ''), v_frequency, v_start,
+    v_id, (p_rule->>'group_id')::uuid, v_kind, v_category, (p_rule->>'paid_by')::uuid,
+    v_amount, nullif(p_rule->>'note', ''), v_frequency, v_start,
     v_end_type, v_end_date, v_max, v_created, v_created,
-    public.recurring_next_due(v_start, v_frequency, v_created, v_end_type, v_end_date, v_max, v_created)
+    public.recurring_next_due(v_start, v_frequency, v_created, v_end_type, v_end_date, v_max, v_created),
+    v_debt
   )
   on conflict (id) do nothing;
 
@@ -786,12 +816,15 @@ begin
   end if;
 
   if v_first then
-    insert into public.expenses (id, group_id, kind, category_id, paid_by, amount, note, expense_date, recurring_id, created_at)
-    values (
-      p_first_expense_id, (p_rule->>'group_id')::uuid, v_kind, (p_rule->>'category_id')::uuid, (p_rule->>'paid_by')::uuid,
-      (p_rule->>'amount')::numeric, nullif(p_rule->>'note', ''), v_start, v_id, coalesce(p_first_created_at, now())
-    )
-    on conflict do nothing;
+    v_first_amount := case when v_debt is null then v_amount else least(v_amount, public.debt_left(v_debt)) end;
+    if v_first_amount > 0 then
+      insert into public.expenses (id, group_id, kind, category_id, paid_by, amount, note, expense_date, recurring_id, debt_id, created_at)
+      values (
+        p_first_expense_id, (p_rule->>'group_id')::uuid, v_kind, v_category, (p_rule->>'paid_by')::uuid,
+        v_first_amount, nullif(p_rule->>'note', ''), v_start, v_id, v_debt, coalesce(p_first_created_at, now())
+      )
+      on conflict do nothing;
+    end if;
   end if;
 end;
 $$;
@@ -1726,6 +1759,27 @@ $$;
 
 revoke execute on function public.debt_balances(uuid) from public, anon;
 grant execute on function public.debt_balances(uuid) to authenticated;
+
+-- What's left on one debt, as debt_balances() works it out; null for a debt the
+-- caller can't see. Used when an EMI is logged, to cap the last payment.
+create or replace function public.debt_left(p_debt_id uuid)
+returns numeric
+language sql
+stable
+security invoker
+set search_path = public
+as $$
+  select d.opening_balance
+    + coalesce((select sum(case t.type when 'payment' then -t.amount else t.amount end)
+                  from public.debt_entries t where t.debt_id = d.id), 0)
+    - coalesce((select sum(e.amount) from public.expenses e
+                 where e.debt_id = d.id and e.group_id = d.group_id), 0)
+  from public.debts d
+  where d.id = p_debt_id
+$$;
+
+revoke execute on function public.debt_left(uuid) from public, anon;
+grant execute on function public.debt_left(uuid) to authenticated;
 
 -- Creates a debt. Its payments go under the category picked, or else the
 -- group's "Loans & EMIs", which the first debt creates. Ids come from the
