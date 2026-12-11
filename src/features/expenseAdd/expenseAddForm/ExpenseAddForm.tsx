@@ -13,6 +13,7 @@ import {
 } from '@/lib/query/mutations'
 import { persistNow } from '@/lib/query/client'
 import { CURRENCY } from '@/lib/constants'
+import { cleanAmount, groupAmount } from '@/lib/amount'
 import { INCOME_COLOR } from '@/lib/transactions'
 import { createsFirstPayment, editedPosition, initialPosition } from '@/lib/recurring'
 import { todayDate, yesterdayDate } from '@/features/dashboard/dates'
@@ -20,6 +21,9 @@ import type { RecurringRow } from '@/features/recurring/queries'
 import RecurringSection, { type RecurringSettings } from '../recurringSection/RecurringSection'
 import KindToggle from '../kindToggle/KindToggle'
 import { AddExpenseTip } from '@/features/autolog/entryPoints/EntryPoints'
+import { useDebts, useDebtsEnabled } from '@/features/debts/queries'
+import { TowardsDebtRow } from '@/features/debts/towardsDebt/TowardsDebt'
+import { fmt } from '@/lib/format'
 import type { ExpenseAddData } from '../queries'
 import type { Category, TxnKind } from '@/types'
 
@@ -31,21 +35,6 @@ type Props = {
   startIncome?: boolean
   // Edits this recurring payment instead of adding an expense.
   editing?: RecurringRow
-}
-
-// What was typed, as a plain number string: digits, one point, two decimals at most.
-function cleanAmount(input: string) {
-  const [whole, ...rest] = input.replace(/[^0-9.]/g, '').split('.')
-  const int = whole.replace(/^0+(?=\d)/, '') || (rest.length ? '0' : '')
-  return rest.length ? `${int}.${rest.join('').slice(0, 2)}` : int
-}
-
-// "1250.5" → "1,250.5", keeping a trailing "." while it's being typed.
-function groupAmount(raw: string) {
-  if (!raw) return ''
-  const [int, dec] = raw.split('.')
-  const grouped = Number(int || '0').toLocaleString('en-US')
-  return dec === undefined ? grouped : `${grouped}.${dec}`
 }
 
 export default function ExpenseAddForm({ data, startRecurring, startIncome, editing }: Props) {
@@ -80,6 +69,13 @@ export default function ExpenseAddForm({ data, startRecurring, startIncome, edit
   const [confirmingDelete, setConfirmingDelete] = useState(false)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
+  // A payment towards a debt: only for a one-off expense, on debts that count as spending.
+  const debts = useDebts({ enabled: useDebtsEnabled() })
+  const payable = (debts ?? []).filter(d => !d.paidOff && d.counts_as_spending)
+  const [debtId, setDebtId] = useState<string | null>(null)
+  const towards = !editing && !income && !recurring ? payable.find(d => d.id === debtId) : undefined
+  // Editing a debt's EMI returns to wherever it was opened from (the debt, usually).
+  const emiDebt = editing?.debt_id ? editing.debt?.name ?? 'a debt' : null
 
   const today = todayDate()
   const schedule = { ...settings, start_date: date }
@@ -95,6 +91,10 @@ export default function ExpenseAddForm({ data, startRecurring, startIncome, edit
     const parsedAmount = parseFloat(amount)
     if (isNaN(parsedAmount) || parsedAmount <= 0) {
       setError('Enter a valid amount')
+      return
+    }
+    if (towards && parsedAmount > towards.balance.left) {
+      setError(`That’s more than the ${CURRENCY} ${fmt(towards.balance.left)} left on ${towards.name}`)
       return
     }
     if (recurring && settings.end_type === 'on_date' && settings.end_date && settings.end_date < date) {
@@ -119,6 +119,7 @@ export default function ExpenseAddForm({ data, startRecurring, startIncome, edit
       expense_date: date,
       created_at: createdAt,
       recurring_id: recurringId,
+      ...(towards && !recurringId && { debt_id: towards.id }),
       profiles: payer ? { display_name: payer.display_name, avatar_color: payer.avatar_color } : null,
       categories: categoryDisplay,
     })
@@ -151,7 +152,8 @@ export default function ExpenseAddForm({ data, startRecurring, startIncome, edit
       addExpense.mutate(expense(crypto.randomUUID(), null))
     }
     await persistNow(queryClient)
-    router.push(editing || startRecurring ? '/recurring' : '/dashboard')
+    if (emiDebt) router.back()
+    else router.push(editing || startRecurring ? '/recurring' : '/dashboard')
   }
 
   async function handleDelete() {
@@ -159,7 +161,8 @@ export default function ExpenseAddForm({ data, startRecurring, startIncome, edit
     deleteRecurring.mutate({ id: editing.id })
     setConfirmingDelete(false)
     await persistNow(queryClient)
-    router.push('/recurring')
+    if (emiDebt) router.back()
+    else router.push('/recurring')
   }
 
   const yesterday = yesterdayDate()
@@ -173,6 +176,7 @@ export default function ExpenseAddForm({ data, startRecurring, startIncome, edit
   const shownAmount = groupAmount(amount)
   const category = categories.find(c => c.id === categoryId)
   const hasAmount = parseFloat(amount) > 0
+  const overDebt = !!towards && parseFloat(amount) > towards.balance.left
   // Says what's missing, then exactly what will be saved.
   const submitLabel = editing
     ? 'Save changes'
@@ -180,8 +184,10 @@ export default function ExpenseAddForm({ data, startRecurring, startIncome, edit
       ? 'Enter an amount'
       : !income && !category
         ? 'Choose a category'
-        : `Add ${recurring ? 'recurring ' : ''}${CURRENCY} ${shownAmount}${income ? ' income' : ` to ${category!.name}`}`
-  const ready = editing ? true : hasAmount && (income || !!category)
+        : overDebt
+          ? `More than what’s left on ${towards!.name}`
+          : `Add ${recurring ? 'recurring ' : ''}${CURRENCY} ${shownAmount}${income ? ' income' : ` to ${category!.name}`}`
+  const ready = editing ? true : hasAmount && (income || !!category) && !overDebt
   const SubmitIcon = editing ? FloppyDisk : income ? CheckCircle : PlusCircle
 
   return (
@@ -298,6 +304,25 @@ export default function ExpenseAddForm({ data, startRecurring, startIncome, edit
           </button>
         </div>
       </div>}
+
+      {(towards || (!editing && !income && !recurring && payable.length > 0)) && (
+        <div className="px-5 pt-4">
+          <TowardsDebtRow
+            debts={payable}
+            value={towards}
+            onChange={d => {
+              setDebtId(d?.id ?? null)
+              // Its payments' category, which can still be changed.
+              if (d?.category_id) setCategoryId(d.category_id)
+            }}
+          />
+        </div>
+      )}
+      {emiDebt && (
+        <p className="mx-5 mt-4 rounded-[15px] px-4 py-3 text-meta font-semibold" style={{ background: 'var(--card)', border: '1px solid var(--hairline)', color: 'var(--ink-2)' }}>
+          This is the EMI for {emiDebt}. It stops by itself once that’s paid off, and changes apply to future EMIs only.
+        </p>
+      )}
 
       <AddCategorySheet
         open={addingCategory}

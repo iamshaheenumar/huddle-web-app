@@ -43,8 +43,13 @@ export default function RecurringListRow({ row, isLast, open, onOpenChange, onDe
   const running = isRunning(row)
   const ended = row.is_active && !row.next_due_date
   const income = isIncome(row)
-  const title = row.note || row.categories?.name || (income ? 'Income' : 'Payment')
+  // A debt's EMI is named after the debt and opens it.
+  const debt = row.debt_id ? row.debt : undefined
+  const title = debt?.name ?? (row.note || row.categories?.name || (income ? 'Income' : 'Payment'))
   const status = running ? `due ${shortDate(row.next_due_date!)}` : ended ? 'ended' : 'paused'
+  const meta = debt
+    ? running ? `EMI · ${status} · ends when paid off` : debt.left <= 0 ? 'EMI · paid off' : `EMI · ${status}`
+    : `${FREQUENCY_LABEL[row.frequency]} · ${status}`
 
   function onPointerDown(e: React.PointerEvent) {
     drag.current = { x: e.clientX, y: e.clientY, base: open ? -ACTION_WIDTH : 0, active: false }
@@ -76,7 +81,7 @@ export default function RecurringListRow({ row, isLast, open, onOpenChange, onDe
   function openRow() {
     if (swiped.current) { swiped.current = false; return }
     if (open) { onOpenChange(false); return }
-    router.push(`/recurring/${row.id}`)
+    router.push(debt ? `/debts/${row.debt_id}` : `/recurring/${row.id}`)
   }
 
   function setActive(is_active: boolean) {
@@ -101,7 +106,7 @@ export default function RecurringListRow({ row, isLast, open, onOpenChange, onDe
       <div
         role="link"
         tabIndex={0}
-        aria-label={`Edit ${title}`}
+        aria-label={debt ? `Open ${title}` : `Edit ${title}`}
         onClick={openRow}
         onKeyDown={e => { if (e.key === 'Enter') openRow() }}
         onPointerDown={onPointerDown}
@@ -127,7 +132,7 @@ export default function RecurringListRow({ row, isLast, open, onOpenChange, onDe
             <div className="text-body font-bold truncate" style={{ color: running ? 'var(--ink)' : 'var(--muted)' }}>{title}</div>
             <div className="flex items-center gap-1.5 min-w-0">
               <span className="text-label font-semibold truncate" style={{ color: 'var(--muted)' }}>
-                {FREQUENCY_LABEL[row.frequency]} · {status}
+                {meta}
               </span>
               {row.pending && <SyncingBadge />}
             </div>

@@ -9,13 +9,16 @@ import { useAppContext } from '@/features/common/queries'
 import { todayDate } from '@/features/dashboard/dates'
 import { editedPosition, initialPosition, monthlyEquivalent, resumedPosition } from '@/lib/recurring'
 import { isIncome } from '@/lib/transactions'
-import type { RecurringDelete, RecurringDraft, RecurringToggle, RecurringUpdate } from '@/lib/query/mutations'
+import type { RecurringDelete, RecurringDraft, RecurringLink, RecurringToggle, RecurringUpdate } from '@/lib/query/mutations'
+import { useDebts, useDebtsEnabled, type DebtView } from '@/features/debts/queries'
 import type { RecurringExpense } from '@/types'
 
 export type RecurringRow = RecurringExpense & {
   categories: { name: string; icon: string; color: string; bg_color: string } | null
   // Changed on this device, not yet synced
   pending?: boolean
+  // An EMI's debt, once debts have loaded: its name and what's left to pay.
+  debt?: { name: string; left: number }
 }
 
 const RECURRING_SELECT = '*, categories(name, icon, color, bg_color)'
@@ -55,6 +58,9 @@ function applyPendingRecurring(rows: RecurringRow[], writes: PendingWrite[], gro
       out = out.map(r => r.id === t.id
         ? { ...r, is_active: t.is_active, ...(t.is_active ? resumedPosition(r, today) : {}), pending: true }
         : r)
+    } else if (action === 'link') {
+      const l = vars as RecurringLink
+      out = out.map(r => r.id === l.id ? { ...r, debt_id: l.debt_id, pending: true } : r)
     } else if (action === 'delete') {
       const { id } = vars as RecurringDelete
       out = out.filter(r => r.id !== id)
@@ -72,9 +78,21 @@ function sortRecurring(rows: RecurringRow[]) {
     || a.created_at.localeCompare(b.created_at))
 }
 
+// Adds each EMI's debt. An EMI whose debt is paid off has ended, as the daily
+// job will record at its next due date (process_recurring_expenses()).
+function withDebts(rows: RecurringRow[], debts: DebtView[] | undefined) {
+  if (!debts) return rows
+  return rows.map(r => {
+    const debt = r.debt_id ? debts.find(d => d.id === r.debt_id) : undefined
+    if (!debt) return r
+    return { ...r, debt: { name: debt.name, left: debt.balance.left }, ...(debt.paidOff && { next_due_date: null }) }
+  })
+}
+
 // The group's recurring payments, including writes still queued on this device.
 export function useRecurring(): RecurringRow[] | undefined {
   const { group } = useAppContext()
+  const debts = useDebts({ enabled: useDebtsEnabled() })
   const writes = useMutationState({
     filters: { mutationKey: ['recurring'], status: 'pending' },
     select: m => ({ action: String(m.options.mutationKey?.[1]), vars: m.state.variables, at: m.state.submittedAt }),
@@ -93,7 +111,7 @@ export function useRecurring(): RecurringRow[] | undefined {
     enabled: !!group,
   })
   if (data === undefined || !group) return undefined
-  return sortRecurring(applyPendingRecurring(data, writes, group.id, todayDate()))
+  return sortRecurring(withDebts(applyPendingRecurring(data, writes, group.id, todayDate()), debts))
 }
 
 export type RecurringSummary = {

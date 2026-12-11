@@ -73,6 +73,41 @@ export function datesDueThrough(r: Schedule & { next_index: number; occurrences_
   return dates
 }
 
+// An EMI (a rule linked to a debt) logs at most what's left on the debt and
+// stops once it's paid off; process_recurring_expenses() for a rule with a debt.
+
+type Walk = Schedule & { amount: number; next_index: number; occurrences_created: number }
+const cents = (n: number) => Math.round(n * 100) / 100
+
+// The payments an EMI still has to log up to `until`, given what's left on its debt.
+export function emiDueThrough(r: Walk, until: string, left: number): { date: string; amount: number }[] {
+  const out: { date: string; amount: number }[] = []
+  let remaining = left
+  for (const date of datesDueThrough(r, until)) {
+    if (remaining <= 0) break
+    const amount = Math.min(Number(r.amount), remaining)
+    out.push({ date, amount })
+    remaining = cents(remaining - amount)
+  }
+  return out
+}
+
+// How many EMIs it takes to pay off `left` from the rule's next due date, and
+// the last one's date. `leftAfter` is what remains if the rule ends first.
+export function emiPlan(r: Walk, left: number, limit = 1200) {
+  let remaining = left
+  let count = 0
+  let last: string | null = null
+  let index = r.next_index
+  let created = r.occurrences_created
+  for (let date = dueAt(r, index, created); date && remaining > 0 && count < limit; date = dueAt(r, ++index, ++created)) {
+    remaining = cents(remaining - Math.min(Number(r.amount), remaining))
+    count++
+    last = date
+  }
+  return { count, lastDate: last, leftAfter: Math.max(0, remaining) }
+}
+
 // Whether saving a new rule also logs its first payment now; create_recurring_expense().
 export function createsFirstPayment(s: Schedule, today: string) {
   return s.start_date <= today && (s.end_type !== 'on_date' || !s.end_date || s.start_date <= s.end_date)
@@ -125,6 +160,10 @@ const utcDate = (date: string) => new Date(`${date}T00:00:00Z`)
 // "21 Jan"
 export const shortDate = (date: string) =>
   utcDate(date).toLocaleDateString('en-AE', { day: 'numeric', month: 'short', timeZone: 'UTC' })
+
+// "Dec 2028"
+export const monthYear = (date: string) =>
+  utcDate(date).toLocaleDateString('en-AE', { month: 'short', year: 'numeric', timeZone: 'UTC' })
 
 // "21 Jan 2027"
 export const longDate = (date: string) =>
