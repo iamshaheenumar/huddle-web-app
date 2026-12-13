@@ -46,7 +46,7 @@ export async function GET() {
   const next = { gram_24k: fetched.gram24k, priced_at: fetched.pricedAt, last_error: null }
   const { error: saveError } = await supabase.from('gold_prices').update(next).eq('currency', 'AED')
   if (saveError) console.error('gold_prices save failed', saveError.code, saveError.message)
-  return reply({ ...next, checked_at: new Date().toISOString() })
+  return reply(next)
 }
 
 async function fetchGoldApi(key: string): Promise<{ gram24k: number; pricedAt: string } | { error: string }> {
