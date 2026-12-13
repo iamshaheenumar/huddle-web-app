@@ -12,7 +12,8 @@ import { roundMoney } from '@/lib/debts'
 import { fmt } from '@/lib/format'
 import { persistNow } from '@/lib/query/client'
 import { ADD_DEBT_ENTRY, type DebtEntryDraft } from '@/lib/query/mutations'
-import { AmountChip, AmountInput, DateChips, FieldLabel, PrimaryButton } from '../debtUi/DebtUi'
+import { fmtGrams } from '@/lib/gold'
+import { AmountChip, AmountInput, DateChips, FieldLabel, PrimaryButton, debtAmount } from '../debtUi/DebtUi'
 import type { DebtView } from '../queries'
 
 type Mode = 'charge' | 'set'
@@ -29,6 +30,8 @@ export default function UpdateBalanceSheet({ debt, onClose }: { debt: DebtView; 
   const [note, setNote] = useState('')
 
   const left = debt.balance.left
+  // A gold debt's balance is in grams.
+  const gold = debt.unit === 'gold'
   const value = parseFloat(amount)
   // A charge must add something; "what I owe" may be 0 (paid off).
   const typed = mode === 'charge' ? value > 0 : amount !== '' && value >= 0
@@ -63,20 +66,20 @@ export default function UpdateBalanceSheet({ debt, onClose }: { debt: DebtView; 
     : change === 0
       ? 'That’s what’s left already'
       : mode === 'charge'
-        ? `Add ${CURRENCY} ${groupAmount(amount)} charge`
-        : after <= 0 ? 'Mark as paid off' : `Set to ${CURRENCY} ${groupAmount(amount)}`
+        ? gold ? `Add ${groupAmount(amount)} g` : `Add ${CURRENCY} ${groupAmount(amount)} charge`
+        : after <= 0 ? 'Mark as paid off' : gold ? `Set to ${groupAmount(amount)} g` : `Set to ${CURRENCY} ${groupAmount(amount)}`
 
   return (
     <BottomSheet open onClose={onClose} labelledBy="update-balance-title">
       <div className="pt-4">
         <h2 id="update-balance-title" className="text-section font-extrabold" style={{ color: 'var(--ink)' }}>Update balance</h2>
-        <p className="text-meta font-medium" style={{ color: 'var(--muted)' }}>{CURRENCY} {fmt(Math.max(0, left))} left now. This doesn’t count as spending.</p>
+        <p className="text-meta font-medium" style={{ color: 'var(--muted)' }}>{debtAmount(debt.unit, Math.max(0, left))} left now. This doesn’t count as spending.</p>
       </div>
 
       <div className="pt-4">
         <Segmented
           label="How"
-          options={[{ value: 'charge', label: 'Add a charge' }, { value: 'set', label: 'Set what I owe' }]}
+          options={[{ value: 'charge', label: gold ? 'Borrowed more' : 'Add a charge' }, { value: 'set', label: 'Set what I owe' }]}
           value={mode}
           onChange={switchMode}
           track="var(--track)"
@@ -86,10 +89,13 @@ export default function UpdateBalanceSheet({ debt, onClose }: { debt: DebtView; 
       <div className="pt-5">
         <AmountInput
           id="balance-amount"
-          label={mode === 'charge' ? 'Interest, a fee, or more borrowed' : 'What the lender says you owe'}
+          label={gold
+            ? mode === 'charge' ? 'More gold borrowed, in grams' : 'Grams the lender says you owe'
+            : mode === 'charge' ? 'Interest, a fee, or more borrowed' : 'What the lender says you owe'}
           value={amount}
           onChange={setAmount}
           autoFocus
+          grams={gold}
         />
         {mode === 'set' && left > 0 && (
           <div className="flex justify-center mt-3">
@@ -125,7 +131,7 @@ export default function UpdateBalanceSheet({ debt, onClose }: { debt: DebtView; 
           <CheckCircle size={15} weight="fill" style={{ color: 'var(--primary-text)' }} />
           {after <= 0
             ? 'Marks it as paid off'
-            : `New balance ${CURRENCY} ${fmt(after)}${mode === 'set' ? ` (${change > 0 ? '+' : '−'}${fmt(Math.abs(change))})` : ''}`}
+            : `New balance ${debtAmount(debt.unit, after)}${mode === 'set' ? ` (${change > 0 ? '+' : '−'}${gold ? fmtGrams(Math.abs(change)) : fmt(Math.abs(change))})` : ''}`}
         </p>
       )}
 

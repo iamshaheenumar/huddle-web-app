@@ -7,14 +7,16 @@ import { fmt } from '@/lib/format'
 import { shortDate } from '@/lib/recurring'
 import { debtsSummary, useDebts, useDebtsEnabled } from '../queries'
 import { nextEmi, useEmis } from '../emi'
+import { useGoldPrice } from '../goldPrice'
 
 // You tab: the way in to Debts, with what's left across the group's debts.
 export function ProfileDebts() {
   const enabled = useDebtsEnabled()
   const debts = useDebts({ enabled })
+  const price = useGoldPrice(debts)
   if (!enabled) return null
 
-  const summary = debts ? debtsSummary(debts) : null
+  const summary = debts ? debtsSummary(debts, price) : null
   const line = !summary
     ? ' '
     : summary.activeCount > 0
@@ -47,8 +49,9 @@ export function HomeDebts() {
   const enabled = useDebtsEnabled()
   const debts = useDebts({ enabled })
   const emis = useEmis()
+  const price = useGoldPrice(debts)
   if (!enabled || !debts) return null
-  const summary = debtsSummary(debts)
+  const summary = debtsSummary(debts, price)
   if (summary.activeCount === 0) return null
 
   const next = nextEmi(debts, emis)

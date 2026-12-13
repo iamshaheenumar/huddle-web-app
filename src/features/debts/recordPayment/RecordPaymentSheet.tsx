@@ -15,11 +15,20 @@ import { persistNow } from '@/lib/query/client'
 import { ADD_DEBT_ENTRY, ADD_EXPENSE, type DebtEntryDraft, type ExpenseDraft } from '@/lib/query/mutations'
 import { AmountChip, AmountInput, DateChips, ErrorText, FieldLabel, PayerChips, PrimaryButton } from '../debtUi/DebtUi'
 import type { DebtView } from '../queries'
+import type { GoldPrice } from '@/lib/gold'
+import GoldPaymentSheet from './GoldPaymentSheet'
 
-// A payment by hand. On a debt that counts as spending it's an expense tagged
-// with the debt, so it also shows on Home and in History; otherwise it's a
-// 'payment' entry that only lowers the balance.
-export default function RecordPaymentSheet({ debt, data, onClose }: { debt: DebtView; data: ExpenseAddData; onClose: () => void }) {
+type Props = { debt: DebtView; data: ExpenseAddData; price: GoldPrice | null | undefined; onClose: () => void }
+
+// A payment by hand: in money, or on a gold debt in gold or cash.
+export default function RecordPaymentSheet(props: Props) {
+  return props.debt.unit === 'gold' ? <GoldPaymentSheet {...props} /> : <MoneyPaymentSheet {...props} />
+}
+
+// On a debt that counts as spending it's an expense tagged with the debt, so
+// it also shows on Home and in History; otherwise it's a 'payment' entry that
+// only lowers the balance.
+function MoneyPaymentSheet({ debt, data, onClose }: Props) {
   const queryClient = useQueryClient()
   const addExpense = useMutation<void, Error, ExpenseDraft>({ mutationKey: ADD_EXPENSE })
   const addEntry = useMutation<void, Error, DebtEntryDraft>({ mutationKey: ADD_DEBT_ENTRY })

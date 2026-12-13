@@ -71,7 +71,8 @@ export default function ExpenseAddForm({ data, startRecurring, startIncome, edit
   const [error, setError] = useState('')
   // A payment towards a debt: only for a one-off expense, on debts that count as spending.
   const debts = useDebts({ enabled: useDebtsEnabled() })
-  const payable = (debts ?? []).filter(d => !d.paidOff && d.counts_as_spending)
+  // Not gold debts: a cash payment towards one is recorded on the debt, which works out its grams.
+  const payable = (debts ?? []).filter(d => !d.paidOff && d.counts_as_spending && d.unit !== 'gold')
   const [debtId, setDebtId] = useState<string | null>(null)
   const towards = !editing && !income && !recurring ? payable.find(d => d.id === debtId) : undefined
   // Editing a debt's EMI returns to wherever it was opened from (the debt, usually).

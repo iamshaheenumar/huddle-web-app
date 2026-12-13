@@ -1646,6 +1646,47 @@ create unique index if not exists recurring_expenses_debt_key on public.recurrin
 alter table public.recurring_expenses drop constraint if exists recurring_expenses_debt_kind;
 alter table public.recurring_expenses add constraint recurring_expenses_debt_kind check (debt_id is null or kind = 'expense');
 
+-- Gold debts: owed in grams of gold of one karat instead of money. For these,
+-- opening_balance, original_amount and every entry amount are grams, and the
+-- debt is valued at the latest gold price (gold_prices below) when shown.
+--   A payment in gold is a 'payment' entry in grams, outside the budget.
+--   A payment in cash is an expense in AED with debt_grams set to the grams it
+--   settled (on a debt that counts as spending), or a 'payment' entry in grams
+--   with cash_amount set to the AED paid (on one that doesn't).
+alter table public.debts add column if not exists unit text not null default 'aed';
+alter table public.debts add column if not exists gold_karat smallint;
+alter table public.debts drop constraint if exists debts_unit_check;
+alter table public.debts add constraint debts_unit_check check (unit in ('aed', 'gold'));
+alter table public.debts drop constraint if exists debts_gold_karat_check;
+alter table public.debts add constraint debts_gold_karat_check
+  check (case when unit = 'gold' then coalesce(gold_karat in (24, 22, 21, 18), false) else gold_karat is null end);
+
+alter table public.debt_entries add column if not exists cash_amount numeric(12,2);
+alter table public.debt_entries drop constraint if exists debt_entries_cash_amount_check;
+alter table public.debt_entries add constraint debt_entries_cash_amount_check
+  check (cash_amount is null or (cash_amount > 0 and type = 'payment'));
+
+alter table public.expenses add column if not exists debt_grams numeric(12,2);
+alter table public.expenses drop constraint if exists expenses_debt_grams_check;
+alter table public.expenses add constraint expenses_debt_grams_check check (debt_grams is null or debt_grams > 0);
+
+-- A debt keeps the unit it was made with: its amounts only make sense in it.
+create or replace function public.debts_keep_unit()
+returns trigger
+language plpgsql
+set search_path = public
+as $$
+begin
+  raise exception 'A debt''s unit can''t change' using errcode = '23514';
+end;
+$$;
+
+drop trigger if exists debts_keep_unit on public.debts;
+create trigger debts_keep_unit
+  before update of unit on public.debts
+  for each row when (new.unit is distinct from old.unit)
+  execute function public.debts_keep_unit();
+
 -- An expense or rule may only point at a debt of its own group. security
 -- invoker, so RLS on debts also hides other groups' debts from the check.
 create or replace function public.check_debt_group()
@@ -1654,9 +1695,22 @@ language plpgsql
 security invoker
 set search_path = public
 as $$
+declare
+  v_unit text;
 begin
-  if not exists (select 1 from public.debts d where d.id = new.debt_id and d.group_id = new.group_id) then
+  select d.unit into v_unit from public.debts d where d.id = new.debt_id and d.group_id = new.group_id;
+  if not found then
     raise exception 'That debt is not in this group' using errcode = '23503';
+  end if;
+  -- A gold debt has no EMI, and a payment towards one says how many grams it settled.
+  if tg_table_name = 'recurring_expenses' and v_unit = 'gold' then
+    raise exception 'A gold debt can''t have an EMI' using errcode = '23514';
+  end if;
+  -- Nested: NEW has no debt_grams on recurring_expenses.
+  if tg_table_name = 'expenses' then
+    if (v_unit = 'gold') <> (new.debt_grams is not null) then
+      raise exception 'Only a payment towards a gold debt has grams' using errcode = '23514';
+    end if;
   end if;
   return new;
 end;
@@ -1664,7 +1718,7 @@ $$;
 
 drop trigger if exists expenses_debt_group on public.expenses;
 create trigger expenses_debt_group
-  before insert or update of debt_id, group_id on public.expenses
+  before insert or update of debt_id, group_id, debt_grams on public.expenses
   for each row when (new.debt_id is not null)
   execute function public.check_debt_group();
 
@@ -1742,7 +1796,8 @@ as $$
     greatest(x.last_on, n.last_on)
   from public.debts d
   left join lateral (
-    select sum(e.amount) as paid, max(e.expense_date) as last_on
+    -- A cash payment towards a gold debt takes off the grams it settled.
+    select sum(case when d.unit = 'gold' then e.debt_grams else e.amount end) as paid, max(e.expense_date) as last_on
       from public.expenses e
      where e.debt_id = d.id and e.group_id = d.group_id
   ) x on true
@@ -1773,7 +1828,7 @@ as $$
   select d.opening_balance
     + coalesce((select sum(case t.type when 'payment' then -t.amount else t.amount end)
                   from public.debt_entries t where t.debt_id = d.id), 0)
-    - coalesce((select sum(e.amount) from public.expenses e
+    - coalesce((select sum(case when d.unit = 'gold' then e.debt_grams else e.amount end) from public.expenses e
                  where e.debt_id = d.id and e.group_id = d.group_id), 0)
   from public.debts d
   where d.id = p_debt_id
@@ -1787,7 +1842,8 @@ grant execute on function public.debt_left(uuid) to authenticated;
 -- device, so a retried call is a no-op. Returns the debt's category id.
 -- security invoker: RLS decides whether the caller may write.
 -- p_debt: { id, group_id, name, lender, type, opening_balance, original_amount,
---           counts_as_spending, category_id }
+--           counts_as_spending, category_id, unit, gold_karat }
+-- unit defaults to 'aed'; a 'gold' debt's amounts are grams of gold_karat gold.
 create or replace function public.create_debt(p_debt jsonb)
 returns uuid
 language plpgsql
@@ -1816,11 +1872,12 @@ begin
   end if;
 
   insert into public.debts (
-    id, group_id, name, lender, type, opening_balance, original_amount, counts_as_spending, category_id
+    id, group_id, name, lender, type, opening_balance, original_amount, counts_as_spending, category_id, unit, gold_karat
   ) values (
     v_id, v_group, btrim(p_debt->>'name'), nullif(btrim(p_debt->>'lender'), ''),
     coalesce(p_debt->>'type', 'loan'), (p_debt->>'opening_balance')::numeric,
-    (p_debt->>'original_amount')::numeric, coalesce((p_debt->>'counts_as_spending')::boolean, true), v_category
+    (p_debt->>'original_amount')::numeric, coalesce((p_debt->>'counts_as_spending')::boolean, true), v_category,
+    coalesce(p_debt->>'unit', 'aed'), (p_debt->>'gold_karat')::smallint
   )
   on conflict (id) do nothing;
 
@@ -1831,3 +1888,25 @@ $$;
 
 revoke execute on function public.create_debt(jsonb) from public, anon;
 grant execute on function public.create_debt(jsonb) to authenticated;
+
+-- ============================================================
+-- Gold price, for valuing gold debts
+-- The latest price of a gram of 24K gold, fetched from GoldAPI.io by
+-- /api/gold-price at most every 6 hours (every hour after a failed try) so it
+-- stays inside the free plan. Other karats are worked out by purity. Only the
+-- server reads and writes it, with the service role: RLS is on with no policies.
+-- ============================================================
+
+create table if not exists public.gold_prices (
+  currency text primary key,
+  gram_24k numeric(12,4) check (gram_24k is null or gram_24k > 0),
+  -- When the source priced it.
+  priced_at timestamptz,
+  -- The last try to fetch it, successful or not.
+  checked_at timestamptz not null default 'epoch',
+  last_error text
+);
+
+alter table public.gold_prices enable row level security;
+
+insert into public.gold_prices (currency) values ('AED') on conflict (currency) do nothing;
