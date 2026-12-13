@@ -2,15 +2,14 @@ import { createAdminClient } from '@/lib/supabase/admin'
 
 // The latest price of a gram of 24K gold in AED, for valuing gold debts. The
 // price is kept in public.gold_prices (supabase/schema.sql) and fetched from
-// GoldAPI.io at most every 6 hours, or every hour after a failed try, so the
-// free plan (150 calls a month) is never used up. Needs GOLDAPI_KEY; without
+// GoldAPI.io at most once a day (24 hours after the last try, whether it
+// worked or not), so the free plan (150 calls a month) is never used up. Needs GOLDAPI_KEY; without
 // it, or when GoldAPI fails, the last saved price is returned (or price: null).
 // Reply: { price: { gram24k, pricedAt } | null, source: 'goldapi.io' }
 
 export const dynamic = 'force-dynamic'
 
-const FRESH_MS = 6 * 60 * 60 * 1000
-const RETRY_MS = 60 * 60 * 1000
+const REFRESH_MS = 24 * 60 * 60 * 1000
 const TROY_OUNCE_GRAMS = 31.1034768
 
 type Row = { gram_24k: number | string | null; priced_at: string | null; checked_at: string; last_error: string | null }
@@ -25,8 +24,7 @@ export async function GET() {
 
   const key = process.env.GOLDAPI_KEY?.trim()
   const checkedAt = row ? new Date(row.checked_at).getTime() : 0
-  const wait = row?.gram_24k && !row.last_error ? FRESH_MS : RETRY_MS
-  if (!key || Date.now() - checkedAt < wait) return reply(row)
+  if (!key || Date.now() - checkedAt < REFRESH_MS) return reply(row)
 
   // Claim this refresh, so requests arriving together make one call.
   const { data: claimed } = await supabase
