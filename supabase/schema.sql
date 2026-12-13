@@ -1892,7 +1892,7 @@ grant execute on function public.create_debt(jsonb) to authenticated;
 -- ============================================================
 -- Gold price, for valuing gold debts
 -- The latest price of a gram of 24K gold, fetched from GoldAPI.io by
--- /api/gold-price at most every 6 hours (every hour after a failed try) so it
+-- /api/gold-price at most once a day (success or not) so it
 -- stays inside the free plan. Other karats are worked out by purity. Only the
 -- server reads and writes it, with the service role: RLS is on with no policies.
 -- ============================================================
