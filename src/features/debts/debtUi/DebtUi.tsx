@@ -8,6 +8,8 @@ import { todayDate, yesterdayDate } from '@/features/dashboard/dates'
 import { FEATURES } from '@/lib/features'
 import { CURRENCY } from '@/lib/constants'
 import { cleanAmount, groupAmount } from '@/lib/amount'
+import { fmt } from '@/lib/format'
+import { fmtGrams, fmtRate, GOLD_KARATS, perGram, priceAge, type GoldKarat, type GoldPrice } from '@/lib/gold'
 import type { Payer } from '@/features/expenseAdd/queries'
 import type { DebtType } from '@/types'
 
@@ -73,14 +75,15 @@ export function HeaderTitle({ title, subtitle }: { title: string; subtitle?: str
   )
 }
 
-// The large amount field, as on the add-expense form. `value` is the raw number string.
-export function AmountInput({ id, label, value, onChange, autoFocus }: { id: string; label: string; value: string; onChange: (raw: string) => void; autoFocus?: boolean }) {
+// The large amount field, as on the add-expense form. `value` is the raw number
+// string. `grams` shows it as grams of gold instead of AED.
+export function AmountInput({ id, label, value, onChange, autoFocus, grams }: { id: string; label: string; value: string; onChange: (raw: string) => void; autoFocus?: boolean; grams?: boolean }) {
   const shown = groupAmount(value)
   return (
     <div className="text-center">
       <label htmlFor={id} className="text-meta font-medium" style={{ color: 'var(--muted)' }}>{label}</label>
       <div className="flex items-baseline justify-center gap-2 mt-1.5">
-        <span className="text-title font-bold shrink-0" style={{ color: 'var(--muted)' }}>{CURRENCY}</span>
+        {!grams && <span className="text-title font-bold shrink-0" style={{ color: 'var(--muted)' }}>{CURRENCY}</span>}
         <input
           id={id}
           type="text"
@@ -94,6 +97,7 @@ export function AmountInput({ id, label, value, onChange, autoFocus }: { id: str
           // Sized to the digits so the currency stays beside the number.
           style={{ color: 'var(--ink)', width: `${Math.max(1, shown.length) + 0.5}ch`, maxWidth: '100%' }}
         />
+        {grams && <span className="text-title font-bold shrink-0" style={{ color: 'var(--muted)' }}>g</span>}
       </div>
     </div>
   )
@@ -166,11 +170,11 @@ export function DateChips({ value, onChange, label }: { value: string; onChange:
 
 const fieldBox: React.CSSProperties = { background: 'var(--card)', border: '1px solid var(--hairline)', color: 'var(--ink)' }
 
-// A smaller amount field: "AED 2,150". `value` is the raw number string.
-export function MoneyField({ id, value, onChange, placeholder }: { id: string; value: string; onChange: (raw: string) => void; placeholder?: string }) {
+// A smaller amount field: "AED 2,150", or "50 g" with `grams`. `value` is the raw number string.
+export function MoneyField({ id, value, onChange, placeholder, grams }: { id: string; value: string; onChange: (raw: string) => void; placeholder?: string; grams?: boolean }) {
   return (
     <div className="flex items-center gap-2 rounded-[15px] px-4 py-3.5" style={fieldBox}>
-      <span className="text-input font-bold" style={{ color: 'var(--muted)' }}>{CURRENCY}</span>
+      {!grams && <span className="text-input font-bold" style={{ color: 'var(--muted)' }}>{CURRENCY}</span>}
       <input
         id={id}
         type="text"
@@ -182,8 +186,34 @@ export function MoneyField({ id, value, onChange, placeholder }: { id: string; v
         className="flex-1 min-w-0 text-input font-semibold tabular-nums bg-transparent outline-none"
         style={{ color: 'var(--ink)' }}
       />
+      {grams && <span className="text-input font-bold" style={{ color: 'var(--muted)' }}>g</span>}
     </div>
   )
+}
+
+// The karat of a gold debt: 24, 22, 21 or 18.
+export function KaratChips({ value, onChange }: { value: number; onChange: (karat: GoldKarat) => void }) {
+  return (
+    <div role="radiogroup" aria-label="Karat" className="grid grid-cols-4 gap-2">
+      {GOLD_KARATS.map(k => (
+        <button key={k} type="button" role="radio" aria-checked={value === k} onClick={() => onChange(k)} className="min-h-11 rounded-[13px] text-body transition-colors" style={value === k ? chipOn : chipOff}>
+          {k}K
+        </button>
+      ))}
+    </div>
+  )
+}
+
+// A debt's amount in its own unit: "AED 8,000" or "32.5 g".
+export function debtAmount(unit: 'aed' | 'gold', n: number) {
+  return unit === 'gold' ? fmtGrams(n) : `${CURRENCY} ${fmt(n)}`
+}
+
+// A gold debt's price line: "22K gold · AED 480.50 a gram · updated 2h ago".
+export function GoldPriceLine({ karat, price }: { karat: number; price: GoldPrice | null | undefined }) {
+  if (price === undefined) return <>{karat}K gold · getting today’s price…</>
+  if (price === null) return <>{karat}K gold · price unavailable right now</>
+  return <>{karat}K gold · {CURRENCY} {fmtRate(perGram(price, karat))} a gram · updated {priceAge(price.pricedAt)}</>
 }
 
 // A whole number, e.g. EMIs left.

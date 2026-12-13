@@ -5,7 +5,7 @@ import Link from 'next/link'
 import { useParams } from 'next/navigation'
 import { useIsMutating, useMutation, useQueryClient } from '@tanstack/react-query'
 import {
-  ArrowsClockwise, CalendarCheck, CaretRight, CheckCircle, Flag, HandCoins, PencilSimple, Plus, PlusCircle, Prohibit, SlidersHorizontal, Trash, TrendUp,
+  ArrowsClockwise, CalendarCheck, CaretRight, CheckCircle, Coins, Flag, HandCoins, PencilSimple, Plus, PlusCircle, Prohibit, SlidersHorizontal, Trash, TrendUp,
 } from '@phosphor-icons/react'
 import CategoryIcon from '@/features/common/CategoryIcon'
 import ConfirmSheet from '@/features/common/ConfirmSheet'
@@ -18,6 +18,7 @@ import { dayLabel } from '@/features/dashboard/dates'
 import { useExpenseAddData, type ExpenseAddData } from '@/features/expenseAdd/queries'
 import { CURRENCY } from '@/lib/constants'
 import { DEBT_CATEGORY, DEBT_TYPE_LABEL } from '@/lib/debts'
+import { fmtGrams, goldValue, type GoldPrice } from '@/lib/gold'
 import { fmt } from '@/lib/format'
 import { persistNow } from '@/lib/query/client'
 import {
@@ -25,7 +26,8 @@ import {
   type DebtDelete, type DebtEntryDelete, type ExpenseDelete, type RecurringToggle,
 } from '@/lib/query/mutations'
 import { monthYear, scheduleLabel, shortDate } from '@/lib/recurring'
-import { BackButton, HeaderTitle, iconButton } from '../debtUi/DebtUi'
+import { BackButton, GoldPriceLine, HeaderTitle, iconButton } from '../debtUi/DebtUi'
+import { useGoldPrice } from '../goldPrice'
 import RecordPaymentSheet from '../recordPayment/RecordPaymentSheet'
 import UpdateBalanceSheet from '../updateBalance/UpdateBalanceSheet'
 import EmiSheet from '../emiSheet/EmiSheet'
@@ -37,6 +39,7 @@ export default function DebtDetailScreen() {
   const debts = useDebts()
   const emis = useEmis()
   const data = useExpenseAddData()
+  const price = useGoldPrice(debts)
   // Deleting from the edit screen hides the debt before it navigates away.
   const deleting = useIsMutating({
     mutationKey: DELETE_DEBT,
@@ -53,7 +56,7 @@ export default function DebtDetailScreen() {
       </div>
     )
   }
-  return <DebtDetail debt={debt} data={data} emi={emis.get(debt.id)} />
+  return <DebtDetail debt={debt} data={data} emi={emis.get(debt.id)} price={price} />
 }
 
 const TYPE_LABEL: Record<DebtActivity['type'], string> = {
@@ -63,12 +66,13 @@ const TYPE_LABEL: Record<DebtActivity['type'], string> = {
 }
 
 // What an activity row does to the balance: payments take off, charges add.
-function signedEffect(a: DebtActivity) {
+// In grams on a gold debt.
+function signedEffect(a: DebtActivity, gold: boolean) {
   const n = a.type === 'payment' ? -a.amount : a.amount
-  return `${n > 0 ? '+' : '−'}${fmt(Math.abs(n))}`
+  return `${n > 0 ? '+' : '−'}${gold ? fmtGrams(Math.abs(n)) : fmt(Math.abs(n))}`
 }
 
-function DebtDetail({ debt, data, emi }: { debt: DebtView; data: ExpenseAddData; emi: RecurringRow | undefined }) {
+function DebtDetail({ debt, data, emi, price }: { debt: DebtView; data: ExpenseAddData; emi: RecurringRow | undefined; price: GoldPrice | null | undefined }) {
   const queryClient = useQueryClient()
   const deleteExpense = useMutation<void, Error, ExpenseDelete>({ mutationKey: DELETE_EXPENSE })
   const deleteEntry = useMutation<void, Error, DebtEntryDelete>({ mutationKey: DELETE_DEBT_ENTRY })
@@ -79,6 +83,11 @@ function DebtDetail({ debt, data, emi }: { debt: DebtView; data: ExpenseAddData;
   const closeConfirm = useCallback(() => setRemoving(null), [])
 
   const { balance, paidOff, percent } = debt
+  const gold = debt.unit === 'gold'
+  const karat = debt.gold_karat ?? 24
+  // An amount in the debt's unit: grams on a gold debt.
+  const n = (x: number) => gold ? fmtGrams(x) : fmt(x)
+  const worth = gold ? goldValue(Math.max(0, balance.left), karat, price) : null
   const names = new Map(data.members.map(m => [m.id, m.id === data.currentUserId ? 'You' : m.display_name.split(' ')[0]]))
   const category = debt.categories ?? (debt.pending && !debt.category_id ? DEBT_CATEGORY : null)
   const original = debt.original_amount
@@ -98,6 +107,7 @@ function DebtDetail({ debt, data, emi }: { debt: DebtView; data: ExpenseAddData;
   const rowTitle = (a: DebtActivity) => {
     // A payment's note defaults to the debt's name, which says nothing here.
     if (a.note && a.note !== debt.name) return a.note
+    if (gold && a.type === 'payment') return a.cash !== null ? 'Paid in cash' : 'Paid in gold'
     if (a.type === 'payment' && a.source === 'entry') return 'Payment outside budget'
     if (a.emi) return 'EMI'
     return TYPE_LABEL[a.type]
@@ -123,9 +133,15 @@ function DebtDetail({ debt, data, emi }: { debt: DebtView; data: ExpenseAddData;
           )}
         </div>
         <div className="flex items-baseline gap-1.5 mt-1">
-          <span className="text-body font-bold" style={{ color: HERO_SOFT }}>{CURRENCY}</span>
-          <span className="text-figure font-extrabold tracking-[-.5px] leading-none tabular-nums">{fmt(Math.max(0, balance.left))}</span>
+          {!gold && <span className="text-body font-bold" style={{ color: HERO_SOFT }}>{CURRENCY}</span>}
+          <span className="text-figure font-extrabold tracking-[-.5px] leading-none tabular-nums">{gold ? fmtGrams(Math.max(0, balance.left)) : fmt(Math.max(0, balance.left))}</span>
+          {gold && <span className="text-body font-bold" style={{ color: HERO_SOFT }}>of {karat}K gold</span>}
         </div>
+        {gold && !paidOff && (
+          <div className="mt-1 text-meta font-bold tabular-nums" style={{ color: HERO_SOFT }}>
+            {worth !== null ? `Worth about ${CURRENCY} ${fmt(worth)} today` : 'Value unavailable until the gold price loads'}
+          </div>
+        )}
         {percent !== null && (
           <div className="mt-3 h-1.5 rounded-full overflow-hidden" style={{ background: HERO_TRACK }} role="progressbar" aria-valuenow={percent} aria-valuemin={0} aria-valuemax={100} aria-label="Paid">
             <div className="h-full rounded-full" style={{ width: `${percent}%`, background: '#fff' }} />
@@ -134,11 +150,11 @@ function DebtDetail({ debt, data, emi }: { debt: DebtView; data: ExpenseAddData;
         <div className="flex flex-wrap gap-x-[18px] gap-y-1 mt-3 text-meta font-bold">
           <span>
             {original !== null
-              ? `Paid ${fmt(Math.max(0, original - Math.max(0, balance.left)))} of ${fmt(original)}`
-              : `Paid ${fmt(balance.paid)} so far`}
+              ? `Paid ${n(Math.max(0, original - Math.max(0, balance.left)))} of ${n(original)}`
+              : `Paid ${n(balance.paid)} so far`}
           </span>
-          {balance.charged > 0 && <span style={{ color: HERO_SOFT }}>+{fmt(balance.charged)} in charges</span>}
-          {balance.left < 0 && <span style={{ color: HERO_SOFT }}>Overpaid by {fmt(-balance.left)}</span>}
+          {balance.charged > 0 && <span style={{ color: HERO_SOFT }}>+{n(balance.charged)} in charges</span>}
+          {balance.left < 0 && <span style={{ color: HERO_SOFT }}>Overpaid by {n(-balance.left)}</span>}
         </div>
         {payoff && (
           <div className="grid grid-cols-2 gap-2 mt-3.5">
@@ -156,19 +172,35 @@ function DebtDetail({ debt, data, emi }: { debt: DebtView; data: ExpenseAddData;
 
       {status && <EmiCard status={status} debt={debt} names={names} />}
 
+      {gold && (
+        <div className="mx-5 mt-3 flex items-center gap-3 rounded-[18px] px-3.5 py-3" style={{ background: 'var(--card)', border: '1px solid var(--hairline)' }}>
+          <span className="flex items-center justify-center rounded-[11px] flex-shrink-0" style={{ width: 36, height: 36, background: 'var(--warning-soft)', color: 'var(--warning)' }}>
+            <Coins size={18} weight="fill" />
+          </span>
+          <div className="flex-1 min-w-0">
+            <div className="text-body font-bold" style={{ color: 'var(--ink)' }}>Valued at today’s gold price</div>
+            <div className="text-meta font-medium" style={{ color: 'var(--muted)' }}><GoldPriceLine karat={karat} price={price} /></div>
+          </div>
+        </div>
+      )}
+
       <div className="mx-5 mt-3 flex items-center gap-3 rounded-[18px] px-3.5 py-3" style={{ background: 'var(--card)', border: '1px solid var(--hairline)' }}>
         {debt.counts_as_spending && category
           ? <CategoryIcon icon={category.icon} color={category.color} bg_color={category.bg_color} size={36} iconSize={18} radius={11} />
           : <span className="flex items-center justify-center rounded-[11px]" style={{ width: 36, height: 36, background: 'var(--subtle)', color: 'var(--muted)' }}><Prohibit size={18} weight="bold" /></span>}
         <div className="flex-1 min-w-0">
-          <div className="text-body font-bold" style={{ color: 'var(--ink)' }}>{debt.counts_as_spending ? 'Payments count as spending' : 'Kept outside your budget'}</div>
+          <div className="text-body font-bold" style={{ color: 'var(--ink)' }}>
+            {debt.counts_as_spending ? (gold ? 'Cash payments count as spending' : 'Payments count as spending') : 'Kept outside your budget'}
+          </div>
           <div className="text-meta font-medium truncate" style={{ color: 'var(--muted)' }}>
-            {debt.counts_as_spending ? `Filed under ${category?.name ?? 'a category'}, and shown in History` : 'Payments lower the balance only'}
+            {debt.counts_as_spending
+              ? gold ? `Under ${category?.name ?? 'a category'}. Gold you give back doesn’t count.` : `Filed under ${category?.name ?? 'a category'}, and shown in History`
+              : 'Payments lower the balance only'}
           </div>
         </div>
       </div>
 
-      {!status && !paidOff && debt.counts_as_spending && (
+      {!status && !paidOff && debt.counts_as_spending && !gold && (
         <button type="button" onClick={() => setSettingUpEmi(true)} className="mx-5 mt-3 flex items-center justify-center gap-2 rounded-[15px] py-3 text-body font-extrabold" style={{ border: '1.5px dashed var(--primary-line)', color: 'var(--primary-text)' }}>
           <Plus size={15} weight="bold" /> Pay by EMI
         </button>
@@ -196,12 +228,12 @@ function DebtDetail({ debt, data, emi }: { debt: DebtView; data: ExpenseAddData;
               <div className="text-body font-bold truncate" style={{ color: 'var(--ink)' }}>{rowTitle(a)}</div>
               <div className="flex items-center gap-1.5 min-w-0">
                 <span className="text-label font-semibold truncate" style={{ color: 'var(--muted)' }}>
-                  {dayLabel(a.date)}{a.paidBy && ` · ${names.get(a.paidBy) ?? 'Former member'}`}
+                  {dayLabel(a.date)}{a.paidBy && ` · ${names.get(a.paidBy) ?? 'Former member'}`}{a.cash !== null && ` · ${CURRENCY} ${fmt(a.cash)}`}
                 </span>
                 {a.pending && <SyncingBadge />}
               </div>
             </div>
-            <span className="text-body font-extrabold tabular-nums" style={{ color: 'var(--ink)' }}>{signedEffect(a)}</span>
+            <span className="text-body font-extrabold tabular-nums" style={{ color: 'var(--ink)' }}>{signedEffect(a, gold)}</span>
             <button
               type="button"
               onClick={() => setRemoving(a)}
@@ -219,7 +251,7 @@ function DebtDetail({ debt, data, emi }: { debt: DebtView; data: ExpenseAddData;
           </span>
           <div className="flex-1 min-w-0">
             <div className="text-body font-bold" style={{ color: 'var(--muted)' }}>Added to Huddle</div>
-            <div className="text-label font-semibold" style={{ color: 'var(--muted)' }}>{dayLabel(debt.created_at.slice(0, 10))} · {fmt(debt.opening_balance)} to pay</div>
+            <div className="text-label font-semibold" style={{ color: 'var(--muted)' }}>{dayLabel(debt.created_at.slice(0, 10))} · {n(debt.opening_balance)} to pay</div>
           </div>
         </li>
       </ul>
@@ -227,7 +259,7 @@ function DebtDetail({ debt, data, emi }: { debt: DebtView; data: ExpenseAddData;
         <p className="px-6 pt-2.5 text-label font-semibold" style={{ color: 'var(--muted)' }}>Payments you record show up here.</p>
       )}
 
-      {paying && <RecordPaymentSheet debt={debt} data={data} onClose={() => setPaying(false)} />}
+      {paying && <RecordPaymentSheet debt={debt} data={data} price={price} onClose={() => setPaying(false)} />}
       {updating && <UpdateBalanceSheet debt={debt} onClose={() => setUpdating(false)} />}
       {settingUpEmi && <EmiSheet debt={debt} data={data} onClose={() => setSettingUpEmi(false)} />}
 
@@ -249,7 +281,7 @@ function DebtDetail({ debt, data, emi }: { debt: DebtView; data: ExpenseAddData;
               <div className="text-row font-bold truncate" style={{ color: 'var(--ink)' }}>{rowTitle(removing)}</div>
               <div className="text-meta font-medium mt-0.5 truncate" style={{ color: 'var(--muted)' }}>{debt.name} · {dayLabel(removing.date)}</div>
             </div>
-            <span className="text-row font-extrabold tabular-nums" style={{ color: 'var(--ink)' }}>{signedEffect(removing)}</span>
+            <span className="text-row font-extrabold tabular-nums" style={{ color: 'var(--ink)' }}>{signedEffect(removing, gold)}</span>
           </div>
         )}
       </ConfirmSheet>

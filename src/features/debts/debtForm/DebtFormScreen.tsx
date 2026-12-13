@@ -18,6 +18,7 @@ import { useExpenseAddData, type ExpenseAddData } from '@/features/expenseAdd/qu
 import { cleanAmount, groupAmount } from '@/lib/amount'
 import { CURRENCY } from '@/lib/constants'
 import { DEBT_CATEGORY, DEBT_TYPE_LABEL, DEBT_TYPES, roundMoney } from '@/lib/debts'
+import { goldValue, type GoldKarat } from '@/lib/gold'
 import { fmt } from '@/lib/format'
 import { persistNow } from '@/lib/query/client'
 import {
@@ -25,10 +26,11 @@ import {
   type DebtDelete, type DebtDraft, type DebtFields, type DebtUpdate, type RecurringDelete, type RecurringDraft, type RecurringLink,
 } from '@/lib/query/mutations'
 import { emiPlan, longDate, occurrence, scheduleLabel } from '@/lib/recurring'
-import type { Category, DebtType } from '@/types'
+import type { Category, DebtType, DebtUnit } from '@/types'
 import {
-  AmountInput, BackButton, CountField, DateField, DebtIcon, ErrorText, FieldLabel, HeaderTitle, MoneyField, PayerChips, PrimaryButton,
+  AmountInput, BackButton, CountField, DateField, DebtIcon, ErrorText, FieldLabel, GoldPriceLine, HeaderTitle, KaratChips, MoneyField, PayerChips, PrimaryButton, debtAmount,
 } from '../debtUi/DebtUi'
+import { useGoldPriceWhen } from '../goldPrice'
 import { RuleOption, ruleTitle } from '../emiSheet/EmiSheet'
 import { newEmi, planFor, useEmis, useLinkableRules } from '../emi'
 import { useDebts, type DebtView } from '../queries'
@@ -87,6 +89,11 @@ function DebtForm({ data, editing, emi }: { data: ExpenseAddData; editing?: Debt
   const [name, setName] = useState(editing?.name ?? '')
   const [lender, setLender] = useState(editing?.lender ?? '')
   const [type, setType] = useState<DebtType>(editing?.type ?? 'loan')
+  // Owed in money or in gold. Set when the debt is added; it can't change after.
+  const [unit, setUnit] = useState<DebtUnit>(editing?.unit ?? 'aed')
+  const [karat, setKarat] = useState<GoldKarat>((editing?.gold_karat as GoldKarat | null | undefined) ?? 22)
+  const gold = unit === 'gold'
+  const price = useGoldPriceWhen(gold)
   const [opening, setOpening] = useState(editing ? String(editing.opening_balance) : '')
   const [full, setFull] = useState(editing?.original_amount ? String(editing.original_amount) : '')
   const [counts, setCounts] = useState(editing?.counts_as_spending ?? true)
@@ -117,7 +124,8 @@ function DebtForm({ data, editing, emi }: { data: ExpenseAddData; editing?: Debt
   const chosen = categories.find(c => c.id === chosenId)
   const ordered = debtCategory ? [debtCategory, ...categories.filter(c => c !== debtCategory)] : categories
 
-  const emiMode = !editing && payMode === 'emi'
+  // A gold debt is paid by hand, in gold or cash: it has no EMI.
+  const emiMode = !editing && !gold && payMode === 'emi'
   const linked = emiMode ? linkable.find(r => r.id === linkedId) : undefined
   const emiValue = linked ? Number(linked.amount) : parseFloat(emiAmount)
   const countValue = parseInt(emisLeft, 10)
@@ -141,7 +149,7 @@ function DebtForm({ data, editing, emi }: { data: ExpenseAddData; editing?: Debt
       : emiMode && !linked && emiStart < today
         ? 'The next EMI can’t be in the past'
         : !(openingValue > 0)
-          ? emiMode ? 'Enter EMIs left or what’s left to pay' : 'Enter what’s left to pay'
+          ? emiMode ? 'Enter EMIs left or what’s left to pay' : gold ? 'Enter the grams left to pay' : 'Enter what’s left to pay'
           : fullTooSmall
             ? 'Check the full amount'
             : needsCategory
@@ -152,6 +160,15 @@ function DebtForm({ data, editing, emi }: { data: ExpenseAddData; editing?: Debt
     setType(t)
     if (!countsTouched) setCounts(t !== 'credit_card')
     if (!payTouched) setPayMode(t === 'loan' ? 'emi' : 'manual')
+  }
+
+  function pickUnit(u: DebtUnit) {
+    setUnit(u)
+    // Gold is rarely a bank loan and never a card.
+    if (u === 'gold' && (type === 'loan' || type === 'credit_card')) setType('personal')
+    setOpening('')
+    setFull('')
+    setOpeningTouched(false)
   }
 
   function typeOpening(raw: string) {
@@ -173,6 +190,8 @@ function DebtForm({ data, editing, emi }: { data: ExpenseAddData; editing?: Debt
       original_amount: fullValue ? roundMoney(fullValue) : null,
       counts_as_spending: countsAsSpending,
       category_id: chosenId,
+      unit,
+      gold_karat: gold ? karat : null,
     }
     if (editing) {
       updateDebt.mutate({ debt, updated_at: now, categories: chosen ? display(chosen) : null })
@@ -228,8 +247,36 @@ function DebtForm({ data, editing, emi }: { data: ExpenseAddData; editing?: Debt
         )}
       </div>
 
+      {!editing && (
+        <div className="px-5 pt-6">
+          <Segmented
+            label="Owed in"
+            options={[{ value: 'aed', label: 'Money' }, { value: 'gold', label: 'Gold' }]}
+            value={unit}
+            onChange={pickUnit}
+            track="var(--track)"
+          />
+        </div>
+      )}
+
       <div className="px-5 pt-6">
-        <AmountInput id="debt-left" label={editing ? 'Left to pay when you added it' : 'Left to pay'} value={openingRaw} onChange={typeOpening} autoFocus={!editing} />
+        <AmountInput
+          id="debt-left"
+          label={gold
+            ? editing ? 'Grams left to pay when you added it' : 'Grams of gold left to pay'
+            : editing ? 'Left to pay when you added it' : 'Left to pay'}
+          value={openingRaw}
+          onChange={typeOpening}
+          autoFocus={!editing}
+          grams={gold}
+        />
+        {gold && (
+          <p className="text-meta font-medium text-center mt-2" style={{ color: 'var(--muted)' }}>
+            {openingValue > 0 && price
+              ? <>Worth about {CURRENCY} {fmt(goldValue(openingValue, karat, price)!)} today · <GoldPriceLine karat={karat} price={price} /></>
+              : <GoldPriceLine karat={karat} price={price} />}
+          </p>
+        )}
         {emiMode && autoOpening !== null && (!openingTouched ? (
           <p className="text-meta font-medium text-center mt-2" style={{ color: 'var(--muted)' }}>
             {fmt(emiValue)} × {countValue} {countValue === 1 ? 'EMI' : 'EMIs'}
@@ -253,7 +300,7 @@ function DebtForm({ data, editing, emi }: { data: ExpenseAddData; editing?: Debt
           id="debt-name"
           type="text"
           autoComplete="off"
-          placeholder="e.g. Car loan"
+          placeholder={gold ? 'e.g. Borrowed gold' : 'e.g. Car loan'}
           value={name}
           onChange={e => setName(e.target.value)}
           className="w-full rounded-[15px] px-4 py-3.5 text-input font-semibold outline-none"
@@ -261,10 +308,17 @@ function DebtForm({ data, editing, emi }: { data: ExpenseAddData; editing?: Debt
         />
       </div>
 
+      {gold && (
+        <div className="px-5 pt-5">
+          <FieldLabel>Karat</FieldLabel>
+          <KaratChips value={karat} onChange={setKarat} />
+        </div>
+      )}
+
       <div className="px-5 pt-5">
         <FieldLabel>Type</FieldLabel>
         <div role="radiogroup" aria-label="Type" className="grid grid-cols-2 gap-2">
-          {DEBT_TYPES.map(t => {
+          {DEBT_TYPES.filter(t => !gold || t !== 'credit_card' || type === t).map(t => {
             const selected = type === t
             return (
               <button
@@ -298,7 +352,7 @@ function DebtForm({ data, editing, emi }: { data: ExpenseAddData; editing?: Debt
         />
       </div>
 
-      {!editing && (
+      {!editing && !gold && (
         <div className="px-5 pt-5">
           <FieldLabel>How do you pay it?</FieldLabel>
           <Segmented
@@ -368,9 +422,9 @@ function DebtForm({ data, editing, emi }: { data: ExpenseAddData; editing?: Debt
       )}
 
       {type !== 'credit_card' && <div className="px-5 pt-5">
-        <FieldLabel htmlFor="debt-full">Full amount borrowed</FieldLabel>
+        <FieldLabel htmlFor="debt-full">{gold ? 'Full grams borrowed' : 'Full amount borrowed'}</FieldLabel>
         <div className="flex items-center gap-2 rounded-[15px] px-4 py-3.5" style={field}>
-          <span className="text-input font-bold" style={{ color: 'var(--muted)' }}>{CURRENCY}</span>
+          {!gold && <span className="text-input font-bold" style={{ color: 'var(--muted)' }}>{CURRENCY}</span>}
           <input
             id="debt-full"
             type="text"
@@ -382,6 +436,7 @@ function DebtForm({ data, editing, emi }: { data: ExpenseAddData; editing?: Debt
             className="flex-1 min-w-0 text-input font-semibold tabular-nums bg-transparent outline-none"
             style={{ color: 'var(--ink)' }}
           />
+          {gold && <span className="text-input font-bold" style={{ color: 'var(--muted)' }}>g</span>}
         </div>
         <p className="text-meta font-medium mt-1.5" style={{ color: 'var(--muted)' }}>Shows how much you’ve paid off so far.</p>
         {fullTooSmall && <div className="mt-2"><ErrorText>The full amount can’t be less than what’s left to pay.</ErrorText></div>}
@@ -390,16 +445,20 @@ function DebtForm({ data, editing, emi }: { data: ExpenseAddData; editing?: Debt
       {!emiMode && <div className="px-5 pt-5">
         <div className="flex items-start gap-3 rounded-[15px] px-4 py-3.5" style={{ background: 'var(--card)', border: '1px solid var(--hairline)' }}>
           <div className="flex-1 min-w-0">
-            <p className="text-body font-bold" style={{ color: 'var(--ink)' }}>Count payments as spending</p>
+            <p className="text-body font-bold" style={{ color: 'var(--ink)' }}>{gold ? 'Count cash payments as spending' : 'Count payments as spending'}</p>
             <p className="text-meta font-medium mt-0.5" style={{ color: 'var(--muted)' }}>
-              {emi
+              {gold
+                ? countsAsSpending
+                  ? 'Cash you pay shows on Home and in History, in your budget. Gold you give back never does.'
+                  : 'Payments only lower what’s left, whether in gold or cash.'
+                : emi
                 ? 'Its EMI is logged as spending, so this stays on.'
                 : countsAsSpending
                   ? 'Payments show on Home and in History, in your budget.'
                   : 'Payments only lower what’s left. Best for cards whose purchases you already log.'}
             </p>
           </div>
-          <Toggle label="Count payments as spending" checked={countsAsSpending} disabled={!!emi} onChange={v => { setCounts(v); setCountsTouched(true) }} />
+          <Toggle label={gold ? 'Count cash payments as spending' : 'Count payments as spending'} checked={countsAsSpending} disabled={!!emi} onChange={v => { setCounts(v); setCountsTouched(true) }} />
         </div>
         {spendingChanged && (
           <p className="text-meta font-medium mt-1.5" style={{ color: 'var(--muted)' }}>Payments already recorded stay as they are.</p>
@@ -450,7 +509,7 @@ function DebtForm({ data, editing, emi }: { data: ExpenseAddData; editing?: Debt
 
       <div className="px-5 pt-7">
         <PrimaryButton ready={!reason} onClick={save} icon={<CheckCircle size={18} weight="fill" />}>
-          {reason ?? (editing ? 'Save changes' : `Add ${trimmedName} · ${CURRENCY} ${fmt(openingValue)} to pay`)}
+          {reason ?? (editing ? 'Save changes' : `Add ${trimmedName} · ${debtAmount(unit, openingValue)} to pay`)}
         </PrimaryButton>
       </div>
 

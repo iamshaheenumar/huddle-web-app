@@ -3,7 +3,7 @@
 import { useMutationState, type QueryClient } from '@tanstack/react-query'
 import { createClient } from '@/lib/supabase/client'
 import { revalidateAppData } from '@/lib/actions'
-import type { DebtEntryType, DebtType, EndType, Frequency, TxnKind } from '@/types'
+import type { DebtEntryType, DebtType, DebtUnit, EndType, Frequency, TxnKind } from '@/types'
 
 export const ADD_EXPENSE = ['expense', 'add'] as const
 export const DELETE_EXPENSE = ['expense', 'delete'] as const
@@ -36,6 +36,8 @@ export type ExpenseDraft = {
   recurring_id?: string | null
   // A payment towards this debt.
   debt_id?: string | null
+  // On a cash payment towards a gold debt: the grams it settled.
+  debt_grams?: number | null
   // Display-only joins so the row renders before it syncs; never sent to the server.
   profiles: { display_name: string; avatar_color: string } | null
   categories: { name: string; icon: string; color: string; bg_color: string } | null
@@ -94,6 +96,10 @@ export type DebtFields = {
   original_amount: number | null
   counts_as_spending: boolean
   category_id: string | null
+  // Missing on debts queued before gold debts existed: those are AED.
+  // A gold debt's amounts are grams of gold_karat gold. The unit never changes.
+  unit?: DebtUnit
+  gold_karat?: number | null
 }
 
 export type DebtDraft = {
@@ -116,6 +122,8 @@ export type DebtEntryDraft = {
   paid_by: string | null
   note: string | null
   created_at: string
+  // On a gold debt kept outside the budget: AED paid in cash for these grams.
+  cash_amount?: number | null
 }
 export type DebtEntryDelete = { id: string }
 
@@ -140,7 +148,7 @@ export function registerMutationDefaults(queryClient: QueryClient) {
     mutationFn: async (d: ExpenseDraft) => {
       const category_id = d.category_id ?? (d.debt_id && d.kind !== 'income' ? await debtCategory(d.debt_id) : null)
       // kind is only sent for income; expenses rely on the column default.
-      const row = { id: d.id, group_id: d.group_id, ...(d.kind === 'income' && { kind: d.kind }), category_id, paid_by: d.paid_by, amount: d.amount, note: d.note, expense_date: d.expense_date, created_at: d.created_at, ...(d.debt_id && { debt_id: d.debt_id }) }
+      const row = { id: d.id, group_id: d.group_id, ...(d.kind === 'income' && { kind: d.kind }), category_id, paid_by: d.paid_by, amount: d.amount, note: d.note, expense_date: d.expense_date, created_at: d.created_at, ...(d.debt_id && { debt_id: d.debt_id }), ...(d.debt_id && d.debt_grams && { debt_grams: d.debt_grams }) }
       const { error } = await createClient().from('expenses').insert(row as never)
       // 23505: an earlier attempt already inserted this id.
       if (error && error.code !== '23505') throw error
@@ -243,7 +251,7 @@ export function registerMutationDefaults(queryClient: QueryClient) {
     mutationFn: async ({ debt: d, updated_at }: DebtUpdate) => {
       // A debt never moves to another group. A null category is one the server
       // hadn't assigned yet when the edit was made: keep the server's.
-      const fields = { name: d.name, lender: d.lender, type: d.type, opening_balance: d.opening_balance, original_amount: d.original_amount, counts_as_spending: d.counts_as_spending, ...(d.category_id && { category_id: d.category_id }), updated_at }
+      const fields = { name: d.name, lender: d.lender, type: d.type, opening_balance: d.opening_balance, original_amount: d.original_amount, counts_as_spending: d.counts_as_spending, ...(d.category_id && { category_id: d.category_id }), ...(d.unit === 'gold' && d.gold_karat && { gold_karat: d.gold_karat }), updated_at }
       const { error } = await createClient().from('debts').update(fields as never).eq('id', d.id)
       if (error) throw error
     },

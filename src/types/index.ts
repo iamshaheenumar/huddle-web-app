@@ -81,6 +81,8 @@ export type Expense = {
   recurring_id?: string | null
   // Set when the expense is a payment towards a debt.
   debt_id?: string | null
+  // On a cash payment towards a gold debt: the grams it settled.
+  debt_grams?: number | null
   source?: ExpenseSource
   category?: Category
   profile?: Profile
@@ -120,6 +122,9 @@ export type RecurringExpense = {
 // Sets a debt's icon and form defaults; every type works the same way.
 export type DebtType = 'loan' | 'credit_card' | 'personal' | 'other'
 
+// What a debt is owed in: dirhams, or grams of gold of one karat.
+export type DebtUnit = 'aed' | 'gold'
+
 // What a group owes. What's left is never stored: debt_balances() in
 // supabase/schema.sql works it out from the debt's payments and entries.
 export type Debt = {
@@ -136,6 +141,11 @@ export type Debt = {
   counts_as_spending: boolean
   // What its payments are filed under.
   category_id: string | null
+  // Missing on rows cached before gold debts existed: those are AED. For a
+  // gold debt, opening_balance, original_amount and entry amounts are grams.
+  unit?: DebtUnit
+  // 24, 22, 21 or 18 on a gold debt; null otherwise.
+  gold_karat?: number | null
   created_by: string | null
   created_at: string
   updated_at: string
@@ -157,6 +167,8 @@ export type DebtEntry = {
   // Who paid; set on 'payment' entries only.
   paid_by: string | null
   note: string | null
+  // A gold debt's payment in cash kept outside the budget: the AED paid.
+  cash_amount?: number | null
   created_by: string | null
   created_at: string
 }

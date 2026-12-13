@@ -11,6 +11,7 @@ do $$ begin perform cron.unschedule('process-recurring-expenses'); exception whe
 do $$ begin delete from vault.secrets where id in (select key_secret_id from public.autolog_connections); exception when others then null; end $$;
 
 drop table if exists
+  public.gold_prices,
   public.debt_entries,
   public.debts,
   public.autolog_inbox,
@@ -37,6 +38,7 @@ drop function if exists public.create_debt(jsonb);
 drop function if exists public.debt_balances(uuid);
 drop function if exists public.debt_left(uuid);
 drop function if exists public.check_debt_group();
+drop function if exists public.debts_keep_unit();
 drop function if exists public.create_group(text);
 drop function if exists public.user_group_ids();
 drop function if exists public.join_group_by_code(text);

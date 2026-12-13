@@ -11,8 +11,10 @@ import { useAppContext } from '@/features/common/queries'
 import { CURRENCY, MONTHS } from '@/lib/constants'
 import { fmt } from '@/lib/format'
 import { shortDate } from '@/lib/recurring'
+import { fmtGrams, type GoldPrice } from '@/lib/gold'
 import { BackButton, DebtIcon, HeaderTitle } from '../debtUi/DebtUi'
-import { debtsSummary, useDebts, type DebtView } from '../queries'
+import { debtsSummary, leftInAed, useDebts, type DebtView } from '../queries'
+import { useGoldPrice } from '../goldPrice'
 import { emiStatus, nextEmi, useEmis } from '../emi'
 import type { RecurringRow } from '@/features/recurring/queries'
 
@@ -22,6 +24,7 @@ export default function DebtsScreen() {
   const { group } = useAppContext()
   const debts = useDebts()
   const emis = useEmis()
+  const price = useGoldPrice(debts)
   const [filter, setFilter] = useState<Filter>('active')
 
   return (
@@ -33,13 +36,13 @@ export default function DebtsScreen() {
           <Plus size={17} weight="bold" />
         </Link>
       </div>
-      {debts ? <DebtsBody debts={debts} emis={emis} filter={filter} onFilter={setFilter} /> : <DebtsSkeleton />}
+      {debts ? <DebtsBody debts={debts} emis={emis} price={price} filter={filter} onFilter={setFilter} /> : <DebtsSkeleton />}
     </div>
   )
 }
 
-function DebtsBody({ debts, emis, filter, onFilter }: { debts: DebtView[]; emis: Map<string, RecurringRow> | undefined; filter: Filter; onFilter: (f: Filter) => void }) {
-  const summary = debtsSummary(debts)
+function DebtsBody({ debts, emis, price, filter, onFilter }: { debts: DebtView[]; emis: Map<string, RecurringRow> | undefined; price: GoldPrice | null | undefined; filter: Filter; onFilter: (f: Filter) => void }) {
+  const summary = debtsSummary(debts, price)
   const next = nextEmi(debts, emis)
   const visible = debts.filter(d => (filter === 'active') !== d.paidOff)
   const month = MONTHS[new Date().getMonth()].slice(0, 3)
@@ -71,6 +74,11 @@ function DebtsBody({ debts, emis, filter, onFilter }: { debts: DebtView[]; emis:
           {next && <span style={{ color: HERO_SOFT }}>Next: {shortDate(next.date)}</span>}
           {summary.paidOffCount > 0 && <span style={{ color: HERO_SOFT }}>{summary.paidOffCount} paid off</span>}
         </div>
+        {summary.unpricedGold > 0 && (
+          <div className="mt-2 text-label font-semibold" style={{ color: HERO_SOFT }}>
+            Not counting {summary.unpricedGold === 1 ? 'a gold debt' : `${summary.unpricedGold} gold debts`}: the gold price is unavailable right now.
+          </div>
+        )}
       </div>
 
       <div className="mx-5 mt-4">
@@ -88,7 +96,7 @@ function DebtsBody({ debts, emis, filter, onFilter }: { debts: DebtView[]; emis:
           <p className="py-[22px] text-center text-body font-medium" style={{ color: 'var(--muted)' }}>
             {filter === 'active' ? 'Nothing left to pay.' : 'Nothing paid off yet.'}
           </p>
-        ) : visible.map((d, i) => <DebtListRow key={d.id} debt={d} emi={emis?.get(d.id)} isLast={i === visible.length - 1} />)}
+        ) : visible.map((d, i) => <DebtListRow key={d.id} debt={d} emi={emis?.get(d.id)} price={price} isLast={i === visible.length - 1} />)}
       </div>
 
       {filter === 'active' && (
@@ -100,14 +108,18 @@ function DebtsBody({ debts, emis, filter, onFilter }: { debts: DebtView[]; emis:
   )
 }
 
-function DebtListRow({ debt, emi, isLast }: { debt: DebtView; emi: RecurringRow | undefined; isLast: boolean }) {
+function DebtListRow({ debt, emi, price, isLast }: { debt: DebtView; emi: RecurringRow | undefined; price: GoldPrice | null | undefined; isLast: boolean }) {
   const { balance, paidOff, percent } = debt
+  const gold = debt.unit === 'gold'
+  const worth = gold ? leftInAed(debt, price) : null
   const status = emiStatus(debt, emi)
   const when = balance.lastPaymentOn ? `paid ${shortDate(balance.lastPaymentOn)}` : 'no payments yet'
   // "EMI 2,150 · next 5 Jan", or how it's paid and when it last was.
   const meta = status
     ? `EMI ${fmt(Number(status.rule.amount))} · ${status.next ? `next ${shortDate(status.next)}` : status.paused ? 'paused' : 'ended'}`
-    : `${debt.counts_as_spending ? 'Pay as you go' : 'Outside budget'} · ${when}`
+    : gold
+      ? `${debt.gold_karat}K gold · ${when}`
+      : `${debt.counts_as_spending ? 'Pay as you go' : 'Outside budget'} · ${when}`
   const emisLeft = status?.plan && status.plan.leftAfter === 0 ? status.plan.count : null
   const progress = [percent !== null && `${percent}% paid`, emisLeft && `${emisLeft} ${emisLeft === 1 ? 'EMI' : 'EMIs'} left`].filter(Boolean).join(' · ')
   return (
@@ -125,8 +137,8 @@ function DebtListRow({ debt, emi, isLast }: { debt: DebtView; emi: RecurringRow 
         </div>
         {!paidOff && (
           <div className="flex flex-col items-end">
-            <span className="text-body font-extrabold tabular-nums" style={{ color: 'var(--ink)' }}>{fmt(balance.left)}</span>
-            <span className="text-label font-semibold" style={{ color: 'var(--muted)' }}>left</span>
+            <span className="text-body font-extrabold tabular-nums" style={{ color: 'var(--ink)' }}>{gold ? fmtGrams(balance.left) : fmt(balance.left)}</span>
+            <span className="text-label font-semibold tabular-nums" style={{ color: 'var(--muted)' }}>{gold ? (worth !== null ? `≈ ${CURRENCY} ${fmt(worth)}` : 'left') : 'left'}</span>
           </div>
         )}
         <CaretRight size={14} weight="bold" style={{ color: 'var(--icon-subtle)' }} aria-hidden="true" />
