@@ -125,7 +125,7 @@ export function useDebts({ enabled = true }: { enabled?: boolean } = {}): DebtVi
     filters: { mutationKey: ['debt'], status: 'pending' },
     select: m => ({ action: String(m.options.mutationKey?.[1]), vars: m.state.variables, at: m.state.submittedAt }),
   })
-  const { adds, deletedIds } = usePendingExpenseWrites()
+  const { adds, deletedIds, updates } = usePendingExpenseWrites()
 
   const debts = useQuery({
     queryKey: ['debts', groupId, 'list'],
@@ -177,6 +177,11 @@ export function useDebts({ enabled = true }: { enabled?: boolean } = {}): DebtVi
       .filter(a => a.debt_id && a.group_id === groupId && a.kind !== 'income' && !fetchedPayments.has(a.id))
       .map(a => ({ id: a.id, debt_id: a.debt_id!, group_id: a.group_id, amount: a.amount, debt_grams: a.debt_grams, note: a.note, expense_date: a.expense_date, created_at: a.created_at, paid_by: a.paid_by, recurring_id: a.recurring_id, pending: true })),
   ].filter(p => !deletedIds.has(p.id))
+    // A queued edit's amount and date count before it syncs; the debt link never changes.
+    .map(p => {
+      const u = updates.get(p.id)
+      return u ? { ...p, amount: u.amount, expense_date: u.expense_date, paid_by: u.paid_by, note: u.note, pending: true } : p
+    })
 
   return merged.debts
     .map(d => viewOf(d, allPayments.filter(p => p.debt_id === d.id), merged.entries.filter(e => e.debt_id === d.id)))

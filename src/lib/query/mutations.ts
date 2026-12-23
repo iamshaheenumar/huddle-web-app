@@ -7,6 +7,7 @@ import type { DebtEntryType, DebtType, DebtUnit, EndType, Frequency, TxnKind } f
 
 export const ADD_EXPENSE = ['expense', 'add'] as const
 export const DELETE_EXPENSE = ['expense', 'delete'] as const
+export const UPDATE_EXPENSE = ['expense', 'update'] as const
 export const ADD_RECURRING = ['recurring', 'add'] as const
 export const UPDATE_RECURRING = ['recurring', 'update'] as const
 export const TOGGLE_RECURRING = ['recurring', 'toggle'] as const
@@ -44,6 +45,21 @@ export type ExpenseDraft = {
 }
 
 export type ExpenseDelete = { id: string }
+
+// An edit to a logged transaction, as sent to update_expense(). The server
+// keeps the amount of an Apple Pay entry or a gold debt payment, and ignores the
+// category of income.
+export type ExpenseUpdate = {
+  id: string
+  category_id: string | null
+  paid_by: string
+  amount: number
+  note: string | null
+  expense_date: string
+  // Display-only joins so lists show the edit before it syncs; never sent.
+  profiles: { display_name: string; avatar_color: string } | null
+  categories: { name: string; icon: string; color: string; bg_color: string } | null
+}
 
 type CategoryDisplay = { name: string; icon: string; color: string; bg_color: string }
 
@@ -284,6 +300,26 @@ export function registerMutationDefaults(queryClient: QueryClient) {
     ...debtWrite,
   })
 
+  queryClient.setMutationDefaults(UPDATE_EXPENSE, {
+    mutationFn: async (u: ExpenseUpdate) => {
+      const { error } = await createClient().rpc('update_expense', {
+        p_id: u.id,
+        p_category_id: u.category_id,
+        p_paid_by: u.paid_by,
+        p_amount: u.amount,
+        p_note: u.note,
+        p_expense_date: u.expense_date,
+      } as never)
+      if (error) throw error
+    },
+    onSuccess: () => { revalidateAppData().catch(() => {}) },
+    // A changed amount or date moves debt balances too.
+    onSettled: () => Promise.all([refreshAfterWrite(), queryClient.invalidateQueries({ queryKey: ['debts'] })]),
+    // After the add it edits, and before any later delete.
+    scope: { id: 'expenses' },
+    retry: 3,
+  })
+
   queryClient.setMutationDefaults(DELETE_EXPENSE, {
     mutationFn: async ({ id }: ExpenseDelete) => {
       // Deleting nothing counts as done: a retry may find it already gone.
@@ -313,7 +349,31 @@ export function usePendingExpenseWrites() {
     filters: { mutationKey: DELETE_EXPENSE, status: 'pending' },
     select: m => (m.state.variables as ExpenseDelete).id,
   })
-  return { adds, deletedIds: new Set(deletes) }
+  // In the order they were made, so the latest edit of a row wins.
+  const edits = useMutationState({
+    filters: { mutationKey: UPDATE_EXPENSE, status: 'pending' },
+    select: m => m.state.variables as ExpenseUpdate,
+  })
+  const updates = new Map(edits.map(u => [u.id, u]))
+  return { adds, deletedIds: new Set(deletes), updates }
+}
+
+// A row with a queued edit laid over it, display joins included. The joined
+// category carries its id too, which rows that don't need it ignore.
+export function applyExpenseUpdate<T extends { id: string }>(row: T, u: ExpenseUpdate | undefined): T {
+  if (!u) return row
+  const r = row as T & { category_id?: string | null; categories?: Record<string, unknown> | null; profiles?: unknown }
+  const categories = u.category_id && u.categories ? { ...u.categories, id: u.category_id } : r.categories ?? null
+  return {
+    ...row,
+    category_id: u.category_id ?? r.category_id ?? null,
+    paid_by: u.paid_by,
+    amount: u.amount,
+    note: u.note,
+    expense_date: u.expense_date,
+    categories,
+    ...('profiles' in r && u.profiles ? { profiles: u.profiles } : {}),
+  } as unknown as T
 }
 
 // Merges queued adds into a fetched list (newest first) and hides queued deletes.
@@ -322,10 +382,15 @@ export function applyPendingExpenses<T extends { id: string; created_at: string 
   rows: T[],
   adds: T[],
   deletedIds: Set<string>,
+  updates?: Map<string, ExpenseUpdate>,
 ): (T & { pending?: boolean })[] {
   const fetched = new Set(rows.map(r => r.id))
   const queued = adds.filter(a => !fetched.has(a.id)).map(a => ({ ...a, pending: true }))
   return [...queued, ...rows]
     .filter(r => !deletedIds.has(r.id))
+    .map(r => {
+      const u = updates?.get(r.id)
+      return u ? { ...applyExpenseUpdate(r, u), pending: true } : r
+    })
     .sort((a, b) => b.created_at.localeCompare(a.created_at))
 }

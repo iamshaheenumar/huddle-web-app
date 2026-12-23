@@ -1,12 +1,13 @@
 'use client'
 
+import Link from 'next/link'
+import { CaretRight } from '@phosphor-icons/react'
 import CategoryIcon from '@/features/common/CategoryIcon'
 import MemberAvatar from '@/features/common/MemberAvatar'
 import SyncingBadge from '@/features/common/SyncingBadge'
 import IncomeIcon from '@/features/common/IncomeIcon'
 import { INCOME_COLOR, isIncome, signedAmount, signedNet } from '@/lib/transactions'
 import { usePeriodTransactions } from '../queries'
-import DeleteTxnButton from '../deleteTxnButton/DeleteTxnButton'
 import PeriodTransactionsSkeleton from './PeriodTransactionsSkeleton'
 import { ApplePayTag } from '@/features/autolog/entryPoints/EntryPoints'
 import { DebtTag } from '@/features/debts/entryPoints/EntryPoints'
@@ -40,8 +41,10 @@ export default function PeriodTransactions({ period }: { period?: string }) {
               const payer = t.payerName.split(' ')[0]
               const income = isIncome(t)
               return (
-                <div
+                // Opens the transaction to change or delete it.
+                <Link
                   key={t.id}
+                  href={`/transactions/${t.id}`}
                   className="flex items-center gap-3 py-[13px]"
                   style={{ borderBottom: i < d.transactions.length - 1 ? '1px solid var(--hairline)' : 'none' }}
                 >
@@ -59,8 +62,8 @@ export default function PeriodTransactions({ period }: { period?: string }) {
                     </div>
                   </div>
                   <span className="text-row font-extrabold tabular-nums" style={{ color: income ? INCOME_COLOR : 'var(--ink)' }}>{signedAmount(t)}</span>
-                  <DeleteTxnButton txn={t} />
-                </div>
+                  <CaretRight size={14} weight="bold" className="shrink-0 -ml-1" style={{ color: 'var(--icon-subtle)' }} aria-hidden="true" />
+                </Link>
               )
             })}
           </div>

@@ -6,7 +6,7 @@ import type { Period, PeriodSummary, HistoryCategory, EarlierMonth, HistoryMembe
 
 export type BudgetRow = { id: string; month: number; year: number; total_amount: number }
 // kind is missing on rows cached before income existed; treat those as expenses.
-export type ExpRow = { id: string; kind?: TxnKind; pending?: boolean; source?: ExpenseSource; debt_id?: string | null; note: string | null; amount: number; expense_date: string; created_at: string; category_id: string | null; paid_by: string; categories: { id: string; name: string; icon: string; color: string; bg_color: string } | null }
+export type ExpRow = { id: string; kind?: TxnKind; pending?: boolean; source?: ExpenseSource; debt_id?: string | null; debt_grams?: number | null; recurring_id?: string | null; note: string | null; amount: number; expense_date: string; created_at: string; category_id: string | null; paid_by: string; categories: { id: string; name: string; icon: string; color: string; bg_color: string } | null }
 export type BCRow = { budget_id: string; allocated_amount: number; categories: { id: string; name: string; icon: string; color: string; bg_color: string } | null }
 export type HistoryContext = { periods: Period[]; selected: Period; currentPeriod: Period }
 

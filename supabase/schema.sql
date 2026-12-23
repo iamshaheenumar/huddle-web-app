@@ -1910,3 +1910,94 @@ create table if not exists public.gold_prices (
 alter table public.gold_prices enable row level security;
 
 insert into public.gold_prices (currency) values ('AED') on conflict (currency) do nothing;
+
+-- ============================================================
+-- Editing a transaction
+-- update_expense() is the only way to change a logged expense or income:
+-- there is no UPDATE policy on expenses, so the group, kind, source and links
+-- (recurring payment, debt, Apple Pay dedupe key) can never be changed by an
+-- edit. Any member of the group can edit, as any member can delete.
+-- The amount stays as it was on an Apple Pay entry (it's what was paid) and on
+-- a payment towards a gold debt (it settled a set number of grams).
+-- A new category on an Apple Pay entry also files that shop under it for the
+-- next payment there, as To review does.
+-- ============================================================
+
+create or replace function public.update_expense(
+  p_id uuid,
+  p_category_id uuid,
+  p_paid_by uuid,
+  p_amount numeric,
+  p_note text,
+  p_expense_date date
+)
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_old public.expenses%rowtype;
+  v_amount numeric(12,2);
+  v_category uuid;
+  v_merchant text;
+begin
+  select * into v_old from public.expenses where id = p_id for update;
+  if not found or not exists (
+    select 1 from public.group_members where group_id = v_old.group_id and user_id = auth.uid()
+  ) then
+    raise exception 'That transaction isn''t in your group' using errcode = 'P0002';
+  end if;
+
+  if not exists (select 1 from public.group_members where group_id = v_old.group_id and user_id = p_paid_by) then
+    raise exception 'Pick someone in the group' using errcode = '22023';
+  end if;
+
+  if v_old.kind = 'income' then
+    v_category := null;
+  else
+    if not exists (
+      select 1 from public.categories where id = p_category_id and (group_id is null or group_id = v_old.group_id)
+    ) then
+      raise exception 'Unknown category' using errcode = '22023';
+    end if;
+    v_category := p_category_id;
+  end if;
+
+  if v_old.source = 'apple_pay' or v_old.debt_grams is not null then
+    v_amount := v_old.amount;
+  else
+    v_amount := round(p_amount, 2);
+    if v_amount is null or v_amount <= 0 or v_amount > 1000000 then
+      raise exception 'Enter an amount' using errcode = '22023';
+    end if;
+  end if;
+
+  if p_expense_date is null then
+    raise exception 'Pick a date' using errcode = '22023';
+  end if;
+
+  update public.expenses
+     set category_id = v_category,
+         paid_by = p_paid_by,
+         amount = v_amount,
+         note = nullif(trim(coalesce(p_note, '')), ''),
+         expense_date = p_expense_date
+   where id = p_id;
+
+  if v_old.source = 'apple_pay' and v_category is distinct from v_old.category_id then
+    -- The shop's name as the payment sent it: To review's, else the note it was logged with.
+    select i.merchant into v_merchant from public.autolog_inbox i where i.expense_id = p_id limit 1;
+    v_merchant := coalesce(v_merchant, nullif(trim(coalesce(v_old.note, '')), ''));
+    if v_merchant is not null then
+      insert into public.merchant_rules (group_id, merchant_key, merchant, category_id, created_by)
+      values (v_old.group_id, public.autolog_merchant_key(v_merchant), v_merchant, v_category, auth.uid())
+      on conflict (group_id, merchant_key) do update
+        set category_id = excluded.category_id, merchant = excluded.merchant, created_by = excluded.created_by, updated_at = now();
+    end if;
+  end if;
+end;
+$$;
+
+revoke execute on function public.update_expense(uuid, uuid, uuid, numeric, text, date) from public, anon;
+grant execute on function public.update_expense(uuid, uuid, uuid, numeric, text, date) to authenticated;
