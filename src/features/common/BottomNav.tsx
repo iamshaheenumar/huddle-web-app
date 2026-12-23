@@ -2,17 +2,17 @@
 
 import Link from 'next/link'
 import { usePathname } from 'next/navigation'
-import { House, ChartBar, Plus, UsersThree, UserCircle } from '@phosphor-icons/react'
+import { House, ChartBar, Plus, UsersThree, ChartPieSlice } from '@phosphor-icons/react'
 import { hidesBottomNav } from './navPaths'
 import FirstEntryTip from '@/features/dashboard/gettingStarted/FirstEntryTip'
 
-// History gets a tab because it's the screen people come back to; the budget
-// editor is reached from Home ("Edit budget", "Set budget").
+// History gets a tab because it's the screen people come back to; Plan holds
+// budgets, recurring payments and debts. You is reached from the avatar on Home.
 const TABS = [
   { href: '/dashboard', label: 'Home', Icon: House },
   { href: '/history', label: 'History', Icon: ChartBar },
+  { href: '/plan', label: 'Plan', Icon: ChartPieSlice },
   { href: '/members', label: 'Group', Icon: UsersThree },
-  { href: '/profile', label: 'You', Icon: UserCircle },
 ] as const
 
 export default function BottomNav() {
