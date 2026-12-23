@@ -5,7 +5,7 @@ import { createClient } from '@/lib/supabase/client'
 import { useAppContext, useGroupMembers } from '@/features/common/queries'
 import { applyPendingExpenses, usePendingExpenseWrites, type ExpenseDraft } from '@/lib/query/mutations'
 import { isIncome } from '@/lib/transactions'
-import { historyContext, periodSummary, periodCategories, earlierMonths, periodMembers, periodTransactions, periodCashFlow, comparePeriods, compareMonths, type BudgetRow, type BCRow, type ExpRow } from './derive'
+import { historyContext, periodSummary, periodCategories, earlierMonths, periodMembers, periodTransactions, periodCashFlow, comparePeriods, compareMonths, searchTransactions, dailySpend, type BudgetRow, type BCRow, type ExpRow } from './derive'
 
 // A queued expense in the shape of a fetched history row.
 const draftToRow = (d: ExpenseDraft): ExpRow => ({
@@ -157,6 +157,22 @@ export function usePeriodTransactions(periodParam?: string) {
   const { data: members } = useGroupMembers()
   if (!ctx || !expenses || !members) return undefined
   return periodTransactions(ctx.selected, members, expenses)
+}
+
+// Matches across every month for the search box; undefined while loading.
+export function useSearchTransactions(query: string) {
+  const expenses = useAllTransactions()
+  const { data: members } = useGroupMembers()
+  if (!expenses || !members) return undefined
+  return searchTransactions(members, expenses, query)
+}
+
+// The selected month's spend per day, for the calendar.
+export function usePeriodDailySpend(periodParam?: string) {
+  const ctx = useHistoryContext(periodParam)
+  const expenses = useAllTransactions()
+  if (!ctx || !expenses) return undefined
+  return { period: ctx.selected, current: ctx.currentPeriod, byDate: dailySpend(ctx.selected, expenses) }
 }
 
 // The pair of months on the compare screen, and every month the pickers offer.

@@ -210,6 +210,60 @@ export function periodTransactions(selected: Period, members: MemberRow[], expen
   return days
 }
 
+// Narrows a list of days to the transactions a filter keeps, dropping days left empty.
+export type TxnFilter = { payerId: string | null; categoryId: string | null; applePay: boolean }
+export const NO_FILTER: TxnFilter = { payerId: null, categoryId: null, applePay: false }
+export const isFiltered = (f: TxnFilter) => !!f.payerId || !!f.categoryId || f.applePay
+
+export function filterDays(days: HistoryDay[], f: TxnFilter): HistoryDay[] {
+  if (!isFiltered(f)) return days
+  return days.flatMap(d => {
+    const transactions = d.transactions.filter(t =>
+      (!f.payerId || t.payerId === f.payerId)
+      && (!f.categoryId || t.category?.id === f.categoryId)
+      && (!f.applePay || !!t.applePay))
+    if (transactions.length === 0) return []
+    const total = transactions.reduce((s, t) => s + (isIncome(t) ? t.amount : -t.amount), 0)
+    return [{ ...d, transactions, total }]
+  })
+}
+
+// Every transaction, in any month, whose note, category or payer contains the
+// words typed, or whose amount starts with the number typed. Newest day first.
+export function searchTransactions(members: MemberRow[], expenses: ExpRow[], query: string): HistoryDay[] {
+  const words = query.toLowerCase().split(/\s+/).filter(Boolean)
+  if (words.length === 0) return []
+  const memberById = new Map(members.map(m => [m.user_id, m]))
+  const byDate = new Map<string, HistoryDay>()
+  for (const e of expenses) {
+    const txn = toTxn(e, memberById.get(e.paid_by))
+    const text = `${txn.note ?? ''} ${txn.categoryName} ${txn.payerName}`.toLowerCase()
+    const amount = String(txn.amount)
+    const hit = words.every(w => {
+      const n = w.replace(/,/g, '')
+      return text.includes(w) || (/^\d+(\.\d*)?$/.test(n) && amount.startsWith(n))
+    })
+    if (!hit) continue
+    const day = byDate.get(e.expense_date) ?? { date: e.expense_date, total: 0, transactions: [] }
+    day.total += isIncome(txn) ? txn.amount : -txn.amount
+    day.transactions.push(txn)
+    byDate.set(e.expense_date, day)
+  }
+  const days = [...byDate.values()].sort((a, b) => b.date.localeCompare(a.date))
+  for (const d of days) d.transactions.sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+  return days
+}
+
+// Spend (not income) per day of the selected month, keyed by YYYY-MM-DD.
+export function dailySpend(selected: Period, expenses: ExpRow[]): Map<string, number> {
+  const byDate = new Map<string, number>()
+  for (const e of expenses) {
+    if (isIncome(e) || !inPeriod(e, selected)) continue
+    byDate.set(e.expense_date, (byDate.get(e.expense_date) ?? 0) + Number(e.amount))
+  }
+  return byDate
+}
+
 // The two months to compare: `a` defaults to the latest month, `b` to the month
 // with data before `a` (or the calendar month before it). `periods` is what the
 // pickers offer — every known month, plus a or b if the URL named one without data.
