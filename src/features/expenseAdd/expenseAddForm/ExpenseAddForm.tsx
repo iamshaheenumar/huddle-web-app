@@ -20,6 +20,7 @@ import { todayDate, yesterdayDate } from '@/features/dashboard/dates'
 import type { RecurringRow } from '@/features/recurring/queries'
 import RecurringSection, { type RecurringSettings } from '../recurringSection/RecurringSection'
 import KindToggle from '../kindToggle/KindToggle'
+import AmountKeypad from '../amountKeypad/AmountKeypad'
 import { AddExpenseTip } from '@/features/autolog/entryPoints/EntryPoints'
 import { useDebts, useDebtsEnabled } from '@/features/debts/queries'
 import { TowardsDebtRow } from '@/features/debts/towardsDebt/TowardsDebt'
@@ -67,6 +68,8 @@ export default function ExpenseAddForm({ data, startRecurring, startIncome, edit
     max_occurrences: editing?.max_occurrences ?? null,
   })
   const [confirmingDelete, setConfirmingDelete] = useState(false)
+  // Huddle's keypad, open to start with on a new entry; it closes once they move on.
+  const [keypad, setKeypad] = useState(!editing)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
   // A payment towards a debt: only for a one-off expense, on debts that count as spending.
@@ -222,10 +225,13 @@ export default function ExpenseAddForm({ data, startRecurring, startIncome, edit
           <input
             id="amount"
             type="text"
-            inputMode="decimal"
+            // The keypad below replaces the phone's keyboard; typing and pasting still work.
+            inputMode="none"
             autoComplete="off"
             placeholder="0"
             value={shownAmount}
+            onFocus={() => setKeypad(true)}
+            onClick={() => setKeypad(true)}
             onChange={e => setAmount(cleanAmount(e.target.value))}
             className="text-display font-extrabold tracking-tight leading-none tabular-nums bg-transparent outline-none min-w-0"
             // Sized to the digits so the currency stays beside the number.
@@ -246,7 +252,7 @@ export default function ExpenseAddForm({ data, startRecurring, startIncome, edit
                 key={m.id}
                 type="button"
                 aria-pressed={selected}
-                onClick={() => setPaidBy(m.id)}
+                onClick={() => { setPaidBy(m.id); setKeypad(false) }}
                 className="flex items-center gap-2 rounded-full min-h-11 pl-1 pr-3.5 text-body transition-colors"
                 style={selected
                   ? { background: 'var(--primary)', color: '#fff', fontWeight: 700 }
@@ -278,7 +284,7 @@ export default function ExpenseAddForm({ data, startRecurring, startIncome, edit
                 key={cat.id}
                 type="button"
                 aria-pressed={selected}
-                onClick={() => setCategoryId(cat.id)}
+                onClick={() => { setCategoryId(cat.id); setKeypad(false) }}
                 className="flex flex-col items-center gap-1.5 rounded-[16px] px-1 pt-2.5 pb-2 min-h-20 transition-colors"
                 style={selected
                   // Tinted from the card colour, not the stored pastel (bg_color), which
@@ -344,6 +350,7 @@ export default function ExpenseAddForm({ data, startRecurring, startIncome, edit
             type="text"
             aria-label="Note"
             placeholder="What was it for? (optional)"
+            onFocus={() => setKeypad(false)}
             value={note}
             onChange={e => setNote(e.target.value)}
             className="flex-1 text-input font-semibold bg-transparent outline-none"
@@ -418,7 +425,8 @@ export default function ExpenseAddForm({ data, startRecurring, startIncome, edit
 
       {/* Add button */}
       <div className="sticky bottom-0 px-5 mt-auto pt-6 pb-[calc(env(safe-area-inset-bottom)+16px)]" style={{ background: 'linear-gradient(180deg,rgba(246,243,238,0),var(--background) 38%)' }}>
-        {!editing && !income && !recurring && <AddExpenseTip />}
+        {keypad && <AmountKeypad value={amount} onChange={setAmount} onDone={() => setKeypad(false)} />}
+        {!keypad && !editing && !income && !recurring && <AddExpenseTip />}
         <button
           onClick={handleAdd}
           disabled={loading || !ready}
