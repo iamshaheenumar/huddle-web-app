@@ -18,7 +18,7 @@ const monthEnd = (year: number, month: number) => `${year}-${String(month).padSt
 // This month's transactions, income included, plus writes still queued on this device.
 export function useMonthTransactions(): ExpRow[] | undefined {
   const { group, month, year } = useAppContext()
-  const { adds, deletedIds } = usePendingExpenseWrites()
+  const { adds, deletedIds, updates } = usePendingExpenseWrites()
   const { data } = useQuery({
     queryKey: ['expenses', group?.id, 'month', year, month],
     queryFn: async (): Promise<ExpRow[]> => {
@@ -36,7 +36,8 @@ export function useMonthTransactions(): ExpRow[] | undefined {
   if (data === undefined) return undefined
   const from = monthStart(year, month)
   const monthAdds = adds.filter(a => a.group_id === group?.id && a.expense_date >= from)
-  return applyPendingExpenses<ExpRow>(data, monthAdds, deletedIds)
+  // An edit can move a row out of the month before it syncs.
+  return applyPendingExpenses<ExpRow>(data, monthAdds, deletedIds, updates).filter(e => e.expense_date >= from)
 }
 
 // This month's spend only: everything budgets, categories and member spend count.

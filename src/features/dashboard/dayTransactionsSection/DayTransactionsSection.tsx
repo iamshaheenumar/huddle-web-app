@@ -48,7 +48,7 @@ export default function DayTransactionsSection() {
             const income = isIncome(exp)
             const label = income ? 'Income' : exp.category?.name
             return (
-              <div key={exp.id} className="flex items-center gap-3 py-[13px]" style={{ borderBottom: isLast ? 'none' : '1px solid var(--hairline)' }}>
+              <Link key={exp.id} href={`/transactions/${exp.id}`} className="flex items-center gap-3 py-[13px]" style={{ borderBottom: isLast ? 'none' : '1px solid var(--hairline)' }}>
                 {income
                   ? <IncomeIcon size={40} iconSize={20} radius={12} />
                   : exp.category && <CategoryIcon icon={exp.category.icon} color={exp.category.color} bg_color={exp.category.bg_color} size={40} iconSize={20} radius={12} />}
@@ -65,7 +65,7 @@ export default function DayTransactionsSection() {
                   </div>
                 </div>
                 <span className="text-row font-extrabold tabular-nums" style={{ color: income ? INCOME_COLOR : 'var(--ink)' }}>{signedAmount(exp)}</span>
-              </div>
+              </Link>
             )
           })
         )}

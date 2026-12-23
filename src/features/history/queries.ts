@@ -17,6 +17,9 @@ const draftToRow = (d: ExpenseDraft): ExpRow => ({
   created_at: d.created_at,
   category_id: d.category_id,
   paid_by: d.paid_by,
+  recurring_id: d.recurring_id ?? null,
+  debt_id: d.debt_id ?? null,
+  debt_grams: d.debt_grams ?? null,
   categories: d.categories && d.category_id ? { id: d.category_id, ...d.categories } : null,
 })
 
@@ -25,7 +28,7 @@ const draftToRow = (d: ExpenseDraft): ExpRow => ({
 // writes queued on this device.
 export function useAllTransactions(): ExpRow[] | undefined {
   const { group } = useAppContext()
-  const { adds, deletedIds } = usePendingExpenseWrites()
+  const { adds, deletedIds, updates } = usePendingExpenseWrites()
   const { data } = useQuery({
     queryKey: ['expenses', group?.id, 'all'],
     queryFn: async (): Promise<ExpRow[]> => {
@@ -55,7 +58,7 @@ export function useAllTransactions(): ExpRow[] | undefined {
   })
   if (data === undefined) return undefined
   const groupAdds = adds.filter(a => a.group_id === group?.id).map(draftToRow)
-  return applyPendingExpenses(data, groupAdds, deletedIds)
+  return applyPendingExpenses(data, groupAdds, deletedIds, updates)
 }
 
 // Spend only: what budget totals, categories and member spend count.
