@@ -425,7 +425,7 @@ export default function ExpenseAddForm({ data, startRecurring, startIncome, edit
       {error &&<p className="mx-5 mt-3 text-meta font-semibold rounded-xl px-3 py-2" style={{ color: 'var(--danger-text)', background: 'var(--danger-soft)' }}>{error}</p>}
 
       {/* Add button */}
-      <div className="sticky bottom-0 px-5 mt-auto pt-6 pb-[calc(env(safe-area-inset-bottom)+16px)]" style={{ background: 'linear-gradient(180deg,rgba(246,243,238,0),var(--background) 38%)' }}>
+      <div className="sticky bottom-0 px-5 mt-auto pt-6 pb-[calc(env(safe-area-inset-bottom)+16px)]" style={{ background: 'linear-gradient(180deg,transparent,var(--background) 24px)' }}>
         {keypad && <AmountKeypad value={amount} onChange={setAmount} onDone={() => setKeypad(false)} />}
         {!keypad && !editing && !income && !recurring && <AddExpenseTip />}
         <button
