@@ -27,7 +27,8 @@ export default function SetupFlow() {
 
   const go = (next: Step) => {
     setStep(next)
-    window.scrollTo({ top: 0 })
+    // The page scrolls inside the app column, not the window.
+    top.current?.scrollIntoView({ block: 'start' })
     // Move focus to the new step's heading for screen readers.
     requestAnimationFrame(() => top.current?.querySelector('h1')?.focus())
   }

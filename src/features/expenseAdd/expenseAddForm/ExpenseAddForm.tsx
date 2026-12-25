@@ -294,7 +294,8 @@ export default function ExpenseAddForm({ data, startRecurring, startIncome, edit
                 }
               >
                 <CategoryIcon icon={cat.icon} color={cat.color} bg_color={selected ? 'var(--card)' : cat.bg_color} size={38} iconSize={19} radius={12} />
-                <span className="text-meta leading-tight text-center line-clamp-2" style={{ color: 'var(--ink)', fontWeight: selected ? 700 : 600 }}>{cat.name}</span>
+                {/* A long single word (Entertainment) steps down a size so it stays inside its tile. */}
+                <span className={`${cat.name.length > 11 ? 'text-label tracking-tight' : 'text-meta'} leading-tight text-center line-clamp-2 max-w-full break-words`} style={{ color: 'var(--ink)', fontWeight: selected ? 700 : 600 }}>{cat.name}</span>
               </button>
             )
           })}
@@ -424,7 +425,7 @@ export default function ExpenseAddForm({ data, startRecurring, startIncome, edit
       {error &&<p className="mx-5 mt-3 text-meta font-semibold rounded-xl px-3 py-2" style={{ color: 'var(--danger-text)', background: 'var(--danger-soft)' }}>{error}</p>}
 
       {/* Add button */}
-      <div className="sticky bottom-0 px-5 mt-auto pt-6 pb-[calc(env(safe-area-inset-bottom)+16px)]" style={{ background: 'linear-gradient(180deg,rgba(246,243,238,0),var(--background) 38%)' }}>
+      <div className="sticky bottom-0 px-5 mt-auto pt-6 pb-[calc(env(safe-area-inset-bottom)+16px)]" style={{ background: 'linear-gradient(180deg,transparent,var(--background) 24px)' }}>
         {keypad && <AmountKeypad value={amount} onChange={setAmount} onDone={() => setKeypad(false)} />}
         {!keypad && !editing && !income && !recurring && <AddExpenseTip />}
         <button
