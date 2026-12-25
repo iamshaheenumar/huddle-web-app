@@ -297,7 +297,7 @@ export default function TxnEditForm({ data, row }: Props) {
         confirmLabel="Delete"
       />
 
-      <div className="sticky bottom-0 px-5 mt-auto pt-6 pb-[calc(env(safe-area-inset-bottom)+16px)]" style={{ background: 'linear-gradient(180deg,rgba(246,243,238,0),var(--background) 38%)' }}>
+      <div className="sticky bottom-0 px-5 mt-auto pt-6 pb-[calc(env(safe-area-inset-bottom)+16px)]" style={{ background: 'linear-gradient(180deg,transparent,var(--background) 24px)' }}>
         <button
           onClick={handleSave}
           disabled={!ready}
